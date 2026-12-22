@@ -27,6 +27,7 @@ FCITX_CONFIGURATION(
     // The dialect used before: Ctrl+Shift+D switches between the two. Set by the switch, not by hand.
     fcitx::HiddenOption<Dialect> previousDialect{this, "PreviousDialect", _("Previous dialect"), Dialect::Standard};
     fcitx::Option<bool> learning{this, "AutoLearn", _("Learn the words you choose"), true};
+    fcitx::Option<bool> azertyDigits{this, "AzertyDigits", _("AZERTY keyboards: the number row types digits"), true};
     fcitx::Option<bool> debug{this, "Debug", _("Write the kind of each key (never the letters) to kanmli.log"), false};);
 
 class FcitxClient;

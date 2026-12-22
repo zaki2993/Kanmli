@@ -7,9 +7,11 @@
 #include <fcitx-utils/keysym.h>
 #include <fcitx-utils/log.h>
 #include <fcitx-utils/misc.h>
+#include <fcitx-utils/utf8.h>
 #include <fcitx/candidatelist.h>
 #include <fcitx/inputcontext.h>
 #include <fcitx/inputpanel.h>
+#include <fcitx/surroundingtext.h>
 
 namespace kanmli {
 
@@ -32,7 +34,7 @@ private:
     int index_;
 };
 
-Settings settingsOf(const KanmliConfig &c) { return {*c.dialect, *c.previousDialect, *c.learning}; }
+Settings settingsOf(const KanmliConfig &c) { return {*c.dialect, *c.previousDialect, *c.learning, *c.azertyDigits}; }
 
 }  // namespace
 
@@ -47,12 +49,40 @@ public:
     }
     void hide() override { engine_.hide(ic_); }
     void toast(const std::string &text) override { engine_.toast(ic_, text); }
+    std::optional<std::string> textBefore(size_t chars) const override { return around(chars, true); }
+    std::optional<std::string> textAfter(size_t chars) const override { return around(chars, false); }
+    bool deleteBefore(size_t chars) override {
+        const SurroundingText &st = ic_->surroundingText();
+        if (!ic_->capabilityFlags().test(CapabilityFlag::SurroundingText) || !st.isValid() || st.cursor() != st.anchor() ||
+            st.cursor() < chars)
+            return false;
+        ic_->deleteSurroundingText(-static_cast<int>(chars), static_cast<unsigned>(chars));
+        // The app tells its new text later; the copy here must not show the deleted word meanwhile.
+        ic_->surroundingText().deleteText(-static_cast<int>(chars), static_cast<unsigned>(chars));
+        return true;
+    }
     int shownPage() const override {
         auto *pageable = dynamic_cast<PageableCandidateList *>(ic_->inputPanel().candidateList().get());
         return pageable ? pageable->currentPage() : -1;
     }
 
 private:
+    // `chars` characters of the text next to the caret, if the app tells and nothing is selected.
+    std::optional<std::string> around(size_t chars, bool before) const {
+        const SurroundingText &st = ic_->surroundingText();
+        if (!ic_->capabilityFlags().test(CapabilityFlag::SurroundingText) || !st.isValid() || st.cursor() != st.anchor())
+            return std::nullopt;
+        const std::string &text = st.text();
+        size_t length = utf8::lengthValidated(text);
+        if (length == utf8::INVALID_LENGTH || st.cursor() > length) return std::nullopt;
+        size_t from = before ? (st.cursor() > chars ? st.cursor() - chars : 0) : st.cursor();
+        size_t to = before ? st.cursor() : std::min(length, st.cursor() + chars);
+        if (from == to) return std::string();
+        auto begin = utf8::nextNChar(text.begin(), from);
+        auto end = utf8::nextNChar(begin, to - from);
+        return std::string(begin, end);
+    }
+
     KanmliEngine &engine_;
     InputContext *ic_;
 };
@@ -139,7 +169,7 @@ void KanmliEngine::deactivate(const InputMethodEntry &, InputContextEvent &event
 void KanmliEngine::reset(const InputMethodEntry &, InputContextEvent &event) {
     // The app moved the caret or cleared the field: the word is not wanted there.
     // Also when idle: the Arabic-punctuation state and the core context belong to the old caret place.
-    if (composer_->forget() || shown_.get() == event.inputContext()) hideShown();
+    if (composer_->forget(true) || shown_.get() == event.inputContext()) hideShown();
 }
 
 void KanmliEngine::keyEvent(const InputMethodEntry &, KeyEvent &event) {
@@ -151,7 +181,7 @@ void KanmliEngine::keyEvent(const InputMethodEntry &, KeyEvent &event) {
         hideShown();
     }
     FcitxClient client(*this, ic);
-    bool used = composer_->key(client, event.key());
+    bool used = composer_->key(client, event.key(), event.rawKey().code(), event.rawKey().states());
     if (config_.debug.value()) {
         // The kind of key only: never the letters typed.
         char32_t c = Key::keySymToUnicode(event.key().sym());
@@ -187,8 +217,10 @@ void KanmliEngine::render(InputContext *ic, const CandidateList &list, int selec
         for (size_t i = 0; i < list.choices(); i++) {
             candidates->append<Candidate>(this, static_cast<int>(i), list.choice(i).text);
         }
-        candidates->setPage(selected / kPageSize);
-        candidates->setGlobalCursorIndex(selected);
+        // `selected` is past the choices when the raw Latin of a reopened word is the one to keep.
+        bool onChoice = selected < static_cast<int>(list.choices());
+        candidates->setPage(onChoice ? selected / kPageSize : 0);
+        candidates->setGlobalCursorIndex(onChoice ? selected : -1);
         panel.setCandidateList(std::move(candidates));
         panel.setAuxDown(Text(footer));
     }

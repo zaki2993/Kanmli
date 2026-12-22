@@ -6,7 +6,11 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <optional>
 #include <string>
+#include <algorithm>
+#include <chrono>
+#include <vector>
 #include <fcitx-utils/key.h>
 #include <fcitx-utils/keysym.h>
 #include <fcitx-utils/utf8.h>
@@ -40,6 +44,9 @@ public:
     std::string footer;
     bool visible = false;
     int page = -1;
+    // The text after the caret, and whether the app tells what is around the caret at all.
+    std::string after;
+    bool surrounding = true;
 
     void *id() const override { return const_cast<MockClient *>(this); }
     void commit(const std::string &utf8) override { text += utf8; }
@@ -50,6 +57,40 @@ public:
     void hide() override { visible = false; }
     void toast(const std::string &t) override { lastToast = t; }
     int shownPage() const override { return page; }
+    std::optional<std::string> textBefore(size_t n) const override {
+        if (!surrounding) return std::nullopt;
+        std::u32string all;
+        for (char32_t c : fcitx::utf8::MakeUTF8CharRange(text)) all.push_back(c);
+        std::string out;
+        for (size_t i = all.size() > n ? all.size() - n : 0; i < all.size(); i++) out += fcitx::utf8::UCS4ToUTF8(all[i]);
+        return out;
+    }
+    std::optional<std::string> textAfter(size_t n) const override {
+        if (!surrounding) return std::nullopt;
+        std::string out;
+        size_t i = 0;
+        for (char32_t c : fcitx::utf8::MakeUTF8CharRange(after)) {
+            if (i++ >= n) break;
+            out += fcitx::utf8::UCS4ToUTF8(c);
+        }
+        return out;
+    }
+    bool deleteBefore(size_t n) override {
+        if (!surrounding) return false;
+        for (size_t i = 0; i < n && !text.empty(); i++) {
+            while (!text.empty() && (text.back() & 0xC0) == 0x80) text.pop_back();
+            if (!text.empty()) text.pop_back();
+        }
+        return true;
+    }
+    // The caret goes into `text` after `chars` characters.
+    void caretAt(size_t chars) {
+        std::u32string all;
+        for (char32_t c : fcitx::utf8::MakeUTF8CharRange(text + after)) all.push_back(c);
+        text.clear();
+        after.clear();
+        for (size_t i = 0; i < all.size(); i++) (i < chars ? text : after) += fcitx::utf8::UCS4ToUTF8(all[i]);
+    }
 
     // What the app does with a key the composer did not use.
     void host(const Key &k) {
@@ -102,10 +143,10 @@ struct Typist {
         core = std::make_unique<Core>(p);
         composer = std::make_unique<Composer>(*core, s);
     }
-    void press(const Key &k) {
-        if (!composer->key(client, k)) client.host(k);
+    void press(const Key &k, int code = 0, std::optional<KeyStates> raw = std::nullopt) {
+        if (!composer->key(client, k, code, raw)) client.host(k);
     }
-    void key(KeySym sym, KeyStates mods = KeyStates{}) { press(Key(sym, mods)); }
+    void key(KeySym sym, KeyStates mods = KeyStates{}, int code = 0) { press(Key(sym, mods), code); }
     void type(const std::string &s) {
         for (char32_t c : fcitx::utf8::MakeUTF8CharRange(s)) {
             if (c == ' ') {
@@ -324,6 +365,371 @@ int main() {
         size_t before = t4.client.text.size();
         t4.key(FcitxKey_space);
         check(t4.client.text.substr(before) == word + " ", "the highlighted word is committed after an option change", t4.client.text);
+    }
+
+    {   // Backspace: the first deletes the space, the second brings the word back
+        Typist t;
+        t.type("wachx");
+        t.key(FcitxKey_BackSpace);
+        check(t.list().raw == "wach" && t.client.text.empty(), "Backspace while typing edits the Latin");
+        for (int i = 0; i < 4; i++) t.key(FcitxKey_BackSpace);
+        check(!t.composer->composing() && t.client.text.empty(), "Backspace to empty ends the word");
+
+        t = Typist();
+        t.type("salam ");
+        std::string first = t.client.text;
+        t.key(FcitxKey_BackSpace);
+        check(t.client.text == first.substr(0, first.size() - 1), "the first Backspace after Space deletes the space", t.client.text);
+        t.key(FcitxKey_BackSpace);
+        check(t.composer->composing() && t.list().raw == "salam" && t.client.text.empty(),
+              "the second Backspace reopens the word as its Latin", t.client.text);
+        std::string second = t.choice(1);
+        t.key(FcitxKey_Down);
+        t.key(FcitxKey_space);
+        check(t.client.text == second + " ", "the word chosen again replaces the old one", t.client.text);
+
+        t = Typist();   // the word committed without a space (Enter): the first Backspace reopens it
+        t.type("salam");
+        t.key(FcitxKey_Return);
+        t.key(FcitxKey_BackSpace);
+        check(t.composer->composing() && t.list().raw == "salam", "Backspace after Enter reopens the word");
+
+        t = Typist();   // the text before the caret changed: Backspace just deletes
+        t.type("daba ");
+        t.key(FcitxKey_BackSpace);
+        t.client.text += "x";
+        t.key(FcitxKey_BackSpace);
+        check(!t.composer->composing(), "no reopen when the text before the caret is not the word");
+
+        t = Typist();   // an app that says nothing about its text
+        t.client.surrounding = false;
+        t.type("daba ");
+        std::string typed = t.client.text;
+        t.key(FcitxKey_BackSpace);
+        t.key(FcitxKey_BackSpace);
+        check(!t.composer->composing() && t.client.text.size() < typed.size() - 1, "no reopen when the app does not tell its text");
+
+        t = Typist();   // another key between: nothing to reopen
+        t.type("daba ");
+        t.key(FcitxKey_BackSpace);
+        t.key(FcitxKey_Left);
+        t.key(FcitxKey_BackSpace);
+        check(!t.composer->composing(), "no reopen after another key");
+    }
+
+    {   // letters inside an Arabic word
+        Typist t;
+        t.type("9dim ");
+        std::string word = t.client.text.substr(0, t.client.text.size() - 1);
+        check(word == "قدم", "precondition: 9dim gives قدم first", word);
+        t.client.text = word;
+        t.client.caretAt(2);   // قد|م
+        t.type("i");
+        check(t.composer->letterMode() && t.choice(0) == "ي", "inside a word, i gives letters, ي first", t.choice(0));
+        t.key(FcitxKey_space);
+        check(t.client.text == "قدي", "Space inserts the letter, no space", t.client.text);
+
+        t = Typist();
+        t.type("daba ");
+        t.client.text = t.client.text.substr(0, t.client.text.size() - 1);
+        t.client.caretAt(1);
+        t.type("a");
+        bool ok = t.composer->letterMode() && t.choice(0) == "ا";
+        std::string letters;
+        for (size_t i = 0; i < t.list().choices(); i++) letters += t.choice(i) + " ";
+        check(ok && letters.find("ى") != std::string::npos && letters.find("ع") != std::string::npos,
+              "a inside a word offers ا first, and ى ع", letters);
+        t.key(FcitxKey_Escape);
+        check(t.client.text.find('a') != std::string::npos, "Esc keeps the Latin letter", t.client.text);
+
+        t = Typist();
+        t.type("daba ");
+        t.client.text = t.client.text.substr(0, t.client.text.size() - 1);
+        t.client.caretAt(2);
+        t.type("t");
+        std::vector<std::string> l;
+        for (size_t i = 0; i < t.list().choices(); i++) l.push_back(t.choice(i));
+        auto has = [&](const char *x) { return std::find(l.begin(), l.end(), x) != l.end(); };
+        check(has("ت") && has("ط") && has("ة"), "t inside a word offers ت ط ة");
+        t.key(FcitxKey_2, KeyState::Alt);
+        check(t.client.text.rfind("دا" + l[1], 0) == 0, "Alt+2 inserts the second letter", t.client.text);
+        t.client.caretAt(1);
+        t.type("bar");
+        check(!t.composer->letterMode() && t.list().choices() > 1, "three characters: words again");
+        t.key(FcitxKey_Escape);
+
+        t = Typist();   // the end of an Arabic word and no text after: a letter after the word
+        t.type("daba");
+        t.key(FcitxKey_Return);
+        t.type("a");
+        check(t.composer->letterMode(), "a letter right after an Arabic word is a letter");
+        t.key(FcitxKey_Escape);
+
+        t = Typist();   // the letters need to know the text: without it, words
+        t.client.surrounding = false;
+        t.type("daba ");
+        t.client.text = "دبا";
+        t.type("a");
+        check(!t.composer->letterMode(), "no letter mode when the app does not tell its text");
+        t.key(FcitxKey_Escape);
+    }
+
+    {   // review round 1: the keyboard's own modifiers, letter mode and the dialect, state that must not leak
+        Typist t;   // Shift+2 on QWERTY is @: Fcitx5 gives the key without Shift, the raw states have it
+        t.press(Key(FcitxKey_at), 11, KeyStates{KeyState::Shift});
+        check(!t.composer->composing() && t.client.text == "@", "QWERTY Shift+2 stays @ (raw Shift)", t.client.text);
+        t = Typist();   // AltGr+2 on AZERTY is ~
+        t.press(Key(FcitxKey_asciitilde), 11, KeyStates{KeyState::Mod5});
+        check(!t.composer->composing() && t.client.text == "~", "AZERTY AltGr+2 stays ~ (raw AltGr)", t.client.text);
+
+        t = Typist();   // Ctrl+Shift+D inside letter mode keeps the letters
+        t.type("9dim ");
+        t.client.text = "قدم";
+        t.client.after.clear();
+        t.client.caretAt(2);
+        t.type("i");
+        check(t.composer->letterMode() && t.choice(0) == "ي", "precondition: letter list");
+        t.key(FcitxKey_d, kCtrlShift);
+        check(t.composer->letterMode() && t.choice(0) == "ي" && t.list().raw == "i", "the dialect switch keeps the letters", t.choice(0));
+        t.key(FcitxKey_space);
+        check(t.client.text == "قدي" && t.client.after == "م", "and Space inserts the letter", t.client.text);
+
+        t = Typist();   // Left while a word is open: the old anchor does not reopen later
+        t.type("daba");
+        t.key(FcitxKey_Left);
+        t.key(FcitxKey_BackSpace);
+        check(!t.composer->composing(), "no reopen after a cursor key");
+
+        t = Typist();   // another context does not inherit the anchor
+        t.type("daba ");
+        t.key(FcitxKey_BackSpace);
+        MockClient other;
+        other.text = t.client.text;
+        check(!t.composer->key(other, Key(FcitxKey_BackSpace)) && !t.composer->composing(), "another context does not reopen the word of the first");
+    }
+
+    {   // review round 2
+        Typist t;
+        t = Typist();   // Alt+Shift+2 picks the second word (Fcitx5 gives the key without Shift)
+        t.type("salam");
+        std::string second = t.choice(1);
+        t.press(Key(FcitxKey_at, KeyState::Alt), 11, KeyStates{KeyState::Alt, KeyState::Shift});
+        check(t.client.text == second + " ", "Alt+Shift+2 picks the second word", t.client.text);
+
+        t = Typist();   // a shortcut after a joiner: the next letter inside a word is a letter again
+        t.type("el");
+        t.key(FcitxKey_space);
+        t.key(FcitxKey_Left, KeyState::Ctrl);
+        t.client.text = "قدم";
+        t.client.after.clear();
+        t.client.caretAt(2);
+        t.type("i");
+        check(t.composer->letterMode(), "after a shortcut the joiner rule is over");
+        t.key(FcitxKey_Escape);
+
+        t = Typist(Settings{Dialect::Darija, Dialect::Standard, false});   // learning off
+        t.type("salam");
+        t.key(FcitxKey_Escape);
+        t.key(FcitxKey_BackSpace);
+        check(t.composer->composing() && t.composer->selected() >= static_cast<int>(t.list().choices()),
+              "reopen after Esc highlights the Latin", std::to_string(t.composer->selected()));
+        t.client.page = 0;
+        t.key(FcitxKey_Return);
+        check(t.client.text == "salam", "Enter keeps the Latin that was highlighted", t.client.text);
+        t = Typist(Settings{Dialect::Darija, Dialect::Standard, false});
+        t.type("salam");
+        t.key(FcitxKey_Escape);
+        t.key(FcitxKey_BackSpace);
+        t.key(FcitxKey_Down);
+        check(t.composer->selected() == 0, "Down leaves the raw Latin for the first word", std::to_string(t.composer->selected()));
+
+        t = Typist();   // the app reports the inline preedit as text: the letter route still learns
+        {
+            auto dirI = scratch() / "route-b-preedit";
+            {
+                Typist u(Settings{}, dirI);
+                u.type("9dim ");
+                u.client.text = "قد";
+                u.client.after = "م";
+                u.type("i");
+                u.client.text += "i";   // the app shows the preedit in its text
+                u.key(FcitxKey_space);
+                u.client.text = "قديم";
+                u.client.after.clear();
+                u.type("daba ");
+            }
+            Typist u(Settings{}, dirI);
+            u.type("9dim");
+            check(u.choice(0) == "قديم", "route b: an inline preedit in the text does not stop the learning", u.choice(0));
+        }
+
+        auto top = [](const std::filesystem::path &dir, const std::string &latin) {
+            Typist t(Settings{}, dir);
+            t.type(latin);
+            return t.choice(0);
+        };
+        // Route a for real: the reopened word is edited (two letters erased), not erased to nothing.
+        auto dirA = scratch() / "route-a";
+        {
+            Typist t(Settings{}, dirA);
+            t.type("9dim ");
+            t.key(FcitxKey_BackSpace);
+            t.key(FcitxKey_BackSpace);
+            t.key(FcitxKey_BackSpace);
+            t.key(FcitxKey_BackSpace);
+            check(t.list().raw == "9d", "route a: two letters erased", t.list().raw);
+            t.type("iim");
+            size_t i = 0;
+            while (i < t.list().choices() && t.choice(i) != "قديم") i++;
+            check(i < 5, "route a: قديم is on the first page for 9diim");
+            for (size_t k = 0; k < i; k++) t.key(FcitxKey_Down);
+            t.key(FcitxKey_Return);
+        }
+        check(top(dirA, "9dim") == "قديم", "route a: 9dim learns the other word", top(dirA, "9dim"));
+
+        // Arabic punctuation next to the word does not stop route b.
+        auto dirP = scratch() / "route-b-punct";
+        {
+            Typist t(Settings{}, dirP);
+            t.type("9dim ");
+            t.client.text = "قدم";
+            t.client.after = "،";
+            t.client.caretAt(2);
+            t.type("i");
+            t.key(FcitxKey_space);
+            t.client.caretAt(100);
+            t.type("daba ");
+        }
+        check(top(dirP, "9dim") == "قديم", "route b: an Arabic comma next to the word does not stop the learning", top(dirP, "9dim"));
+
+        // The letter is deleted again with Backspace: nothing is learned.
+        auto dirU = scratch() / "route-b-undo";
+        {
+            Typist t(Settings{}, dirU);
+            t.type("9dim ");
+            t.client.text = "قدم";
+            t.client.after.clear();
+            t.client.caretAt(2);
+            t.type("i");
+            t.key(FcitxKey_space);   // قدي|م
+            t.key(FcitxKey_BackSpace);   // the app deletes ي
+            check(t.client.text == "قد", "the letter is deleted again", t.client.text);
+            t.client.caretAt(100);
+            t.type("daba ");
+        }
+        check(top(dirU, "9dim") == "قدم", "guard: a letter that was deleted again teaches nothing", top(dirU, "9dim"));
+    }
+
+    {   // a joiner's next word attaches: no letter mode
+        Typist t;
+        t.type("el ");
+        t.type("yom");
+        check(!t.composer->letterMode(), "after the article joiner, typing continues the word");
+        t.key(FcitxKey_space);
+        check(t.client.text.rfind("ال", 0) == 0 && t.client.text.rfind("ال ", 0) != 0, "el + yom attaches", t.client.text);
+    }
+
+    {   // corrections: route a (reopen and choose another), route c (reopen, erase, retype), route b (a letter)
+        auto top = [](const std::filesystem::path &dir, const std::string &latin) {
+            Typist t(Settings{}, dir);
+            t.type(latin);
+            return t.choice(0);
+        };
+        auto dir = scratch() / "learn-a";
+        std::string first, wanted;
+        {
+            Typist t(Settings{}, dir);
+            t.type("9dim ");
+            first = t.client.text.substr(0, t.client.text.size() - 1);
+            t.key(FcitxKey_BackSpace);
+            t.key(FcitxKey_BackSpace);
+            check(t.composer->composing() && t.list().raw == "9dim", "route a: Backspace twice reopens");
+            for (int i = 0; i < 4; i++) t.key(FcitxKey_BackSpace);
+            t.type("9diim");
+            size_t i = 0;
+            while (i < t.list().choices() && t.choice(i) != "قديم") i++;
+            check(i < 5, "route a: قديم is on the first page for 9diim");
+            for (size_t k = 0; k < i; k++) t.key(FcitxKey_Down);
+            t.key(FcitxKey_Return);   // not Alt+digit: an explicit pick teaches the core by itself
+            wanted = t.client.text;
+        }
+        check(wanted == "قديم" && first != wanted, "route a/c: the retyped word is on screen", wanted);
+        check(top(dir, "9dim") == "قديم", "route c: 9dim learns the retyped word", top(dir, "9dim"));
+
+        // Route b: a letter added inside the word, then the next word.
+        auto dirB = scratch() / "learn-b";
+        {
+            Typist t(Settings{}, dirB);
+            t.type("9dim ");
+            t.client.text = "قدم";
+            t.composer->forget(true);   // the app resets Fcitx5 when the caret moves: the recent words stay
+            t.client.caretAt(2);
+            t.type("i");
+            t.key(FcitxKey_space);
+            check(t.client.text == "قدي" && t.client.after == "م", "route b: the letter is inserted", t.client.text);
+            t.client.caretAt(t.client.text.size() + t.client.after.size());
+            t.type("daba ");
+        }
+        check(top(dirB, "9dim") == "قديم", "route b: the edited word is learned for the original Latin", top(dirB, "9dim"));
+
+        // A Latin letter left inside the word teaches nothing; neither does a late edit.
+        auto dirG = scratch() / "learn-guard";
+        {
+            Typist t(Settings{}, dirG);
+            t.type("9dim ");
+            t.client.text = "قدم";
+            t.client.caretAt(2);
+            t.type("i");
+            t.key(FcitxKey_Escape);
+            t.client.caretAt(t.client.text.size() + t.client.after.size());
+            t.type("daba ");
+        }
+        check(top(dirG, "9dim") == "قدم", "guard: a Latin letter inside the word teaches nothing", top(dirG, "9dim"));
+        auto dirL = scratch() / "learn-late-b";
+        {
+            Typist t(Settings{}, dirL);
+            t.type("9dim ");
+            auto later = Composer::Clock::now() + std::chrono::seconds(300);
+            t.composer->now = [later] { return later; };
+            t.client.text = "قدم";
+            t.client.caretAt(2);
+            t.type("i");
+            t.key(FcitxKey_space);
+            t.client.caretAt(t.client.text.size() + t.client.after.size());
+            t.type("daba ");
+        }
+        check(top(dirL, "9dim") == "قدم", "guard: an edit five minutes later teaches nothing", top(dirL, "9dim"));
+    }
+
+    {   // AZERTY: the number row types digits (key positions 10-19 are 1 2 3 4 5 6 7 8 9 0)
+        Typist t;
+        t.key(FcitxKey_eacute, KeyStates{}, 11);   // the key of 2
+        check(t.composer->composing() && t.list().raw == "2", "AZERTY: the key of 2 starts a word with 2", t.list().raw);
+        t.key(FcitxKey_apostrophe, KeyStates{}, 13);   // the key of 4 after another digit than 3 and 7: 4
+        check(t.list().raw == "24", "AZERTY: the key of 4 gives 4 after 2", t.list().raw);
+        t.key(FcitxKey_Escape);
+
+        t = Typist();
+        t.key(FcitxKey_quotedbl, KeyStates{}, 12);   // the key of 3
+        t.key(FcitxKey_apostrophe, KeyStates{}, 13);   // 3' stays an apostrophe
+        check(t.composer->composing() && t.list().raw == "3'", "AZERTY: 3' stays an apostrophe", t.list().raw);
+        t.key(FcitxKey_Escape);
+
+        t = Typist();
+        t.key(FcitxKey_eacute, KeyState::Shift, 11);   // Shift: the layout's own character
+        check(!t.composer->composing() || t.list().raw != "2", "AZERTY: Shift keeps the character of the layout");
+        t.key(FcitxKey_Escape);
+
+        Settings off;
+        off.azertyDigits = false;
+        t = Typist(off);
+        t.key(FcitxKey_eacute, KeyStates{}, 11);
+        check(!t.composer->composing() || t.list().raw != "2", "AZERTY digits off: the key gives its character", t.list().raw);
+        t.key(FcitxKey_Escape);
+
+        t = Typist();   // QWERTY is not changed
+        t.key(FcitxKey_2, KeyStates{}, 11);
+        check(t.composer->composing() && t.list().raw == "2", "QWERTY: the key of 2 gives 2");
     }
 
     {   // other keys while typing
