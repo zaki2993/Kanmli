@@ -22,6 +22,7 @@ const char *kUsage =
     "  export FILE            write what was learned to FILE\n"
     "  import FILE            add what FILE has to what was learned\n"
     "  forget LATIN [WORD]    forget one learned word (no WORD: forget the Latin text kept as typed)\n"
+    "  forget-all             forget everything that was learned\n"
     "Changing commands stop if Fcitx5 is running (it holds the learned words); add --force to go on.\n"
     "While Fcitx5 runs, recent, score and export show the words as they were when the command started.\n";
 
@@ -60,14 +61,10 @@ int main(int argc, char **argv) {
         return args.empty() ? 2 : 0;
     }
     const std::string &cmd = args[0];
-    const bool changes = cmd == "import" || cmd == "forget";
+    const bool changes = cmd == "import" || cmd == "forget" || cmd == "forget-all";
     if (cmd != "recent" && cmd != "score" && cmd != "export" && !changes) {
         std::fputs(kUsage, stderr);
         return 2;
-    }
-    if (changes && !force && fcitxRuns()) {
-        std::fputs("Fcitx5 is running. Stop it first (or use --force), so it does not overwrite the change.\n", stderr);
-        return 1;
     }
     if ((cmd == "recent" || cmd == "score") && args.size() > 2) {
         std::fputs(kUsage, stderr);
@@ -81,9 +78,18 @@ int main(int argc, char **argv) {
         std::fputs(kUsage, stderr);
         return 2;
     }
+    if (cmd == "forget-all" && args.size() != 1) {
+        std::fputs(kUsage, stderr);
+        return 2;
+    }
     if (cmd == "forget" && (args.size() < 2 || args.size() > 3)) {
         std::fputs(kUsage, stderr);
         return 2;
+    }
+
+    if (changes && !force && fcitxRuns()) {
+        std::fputs("Fcitx5 is running. Stop it first (or use --force), so it does not overwrite the change.\n", stderr);
+        return 1;
     }
 
     kanmli::Paths paths = kanmli::defaultPaths();
@@ -98,6 +104,7 @@ int main(int argc, char **argv) {
     localtime_r(&clock, &local);
     kanmli_set_utc_offset(kn, static_cast<int32_t>(local.tm_gmtoff));
     int status = 0;
+    std::string done;
     if (cmd == "recent") {
         unsigned n = args.size() > 1 ? positive(args[1]) : 10;
         for (const kanmli::Json &i : kanmli::JsonParser::parse(kanmli_recent(kn, n)).array) {
@@ -125,15 +132,21 @@ int main(int argc, char **argv) {
             std::fputs("kanmli-ctl: import failed (is it a Kanmli export?)\n", stderr);
             status = 1;
         } else {
-            std::printf("Added %d learned words\n", added);
+            done = "Added " + std::to_string(added) + " learned words";
         }
+    } else if (cmd == "forget-all") {
+        kanmli_forget(kn);
+        done = "Everything was forgotten";
     } else {
         kanmli_forget_item(kn, args[1].c_str(), args.size() > 2 ? args[2].c_str() : "");
-        std::puts("Forgotten");
+        done = "Forgotten";
     }
-    if (changes && !kanmli_flush(kn, 1000)) {
+    // The success line comes after the flush: it must not say "done" when the disk write failed.
+    if (changes && status == 0 && !kanmli_flush(kn, 1000)) {
         std::fputs("kanmli-ctl: the change could not be written to disk\n", stderr);
         status = 1;
+    } else if (!done.empty()) {
+        std::puts(done.c_str());
     }
     kanmli_close(kn);
     return status;

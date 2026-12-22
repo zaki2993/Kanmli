@@ -25,18 +25,22 @@ bool isWordStart(char32_t c) {
            (c >= '0' && c <= '9');
 }
 
+// Arabic letters (and the marks and tatweel that sit on them): what a word is made of.
+bool isArabicLetter(char32_t c) {
+    return (c >= 0x0621 && c <= 0x064A) || (c >= 0x064B && c <= 0x0652) || (c >= 0x0671 && c <= 0x06D3) || c == 0x0640;
+}
+
 // Letters and digits of other scripts count, but not the punctuation and symbol blocks (dashes, euro, arrows).
 bool isLetterOrDigit(char32_t c) {
+    // The Arabic block holds punctuation too (، ؛ ؟): only its letters and digits count.
+    if (c >= 0x0600 && c <= 0x06FF) return isArabicLetter(c) || (c >= 0x0660 && c <= 0x0669) || (c >= 0x06F0 && c <= 0x06F9);
+    if (c >= 0x1F000) return false;   // emoji
     bool symbol = (c >= 0x2000 && c <= 0x2BFF) || (c >= 0x3000 && c <= 0x303F);
     return isWordStart(c) || (c >= 0x250 && !symbol);
 }
 
 bool isControl(char32_t c) { return c < 0x20 || c == 0x7f; }
 
-// Arabic letters (and the marks and tatweel that sit on them): what a word is made of.
-bool isArabicLetter(char32_t c) {
-    return (c >= 0x0621 && c <= 0x064A) || (c >= 0x064B && c <= 0x0652) || (c >= 0x0671 && c <= 0x06D3) || c == 0x0640;
-}
 
 bool startsArabic(const std::optional<std::string> &text) {
     if (!text || text->empty()) return false;
@@ -77,8 +81,11 @@ Composer::Composer(Core &core, const Settings &settings) : core_(core), settings
 
 void *Composer::forget(bool keepHistory) {
     void *old = context_;
-    finalize();
-    if (!keepHistory) history_.clear();
+    // A reset by the app (the caret moved) does not end an edit: it is learned at the next word.
+    if (!keepHistory) {
+        finalize();
+        history_.clear();
+    }
     core_.reset();
     core_.clearContext();
     clearState();
@@ -94,6 +101,7 @@ void *Composer::forget(bool keepHistory) {
 // What is remembered about the text before the caret belongs to one context.
 void Composer::dropMemory() {
     finalize();
+    core_.clearContext();
     history_.clear();
     anchor_.reset();
     reopened_.reset();
@@ -154,11 +162,15 @@ bool Composer::handleIdle(TextClient &client, const Key &key, int code) {
             return false;
         }
         bool reopened = reopenAfterBackspace(client);
-        if (!reopened) erased_.reset();
+        if (!reopened) {
+            erased_.reset();
+            noteHostEdit(client);
+        }
         joinerAfter_ = false;
         return reopened;
     }
     anchor_.reset();
+    if (sym == FcitxKey_Delete) noteHostEdit(client);
     const bool afterJoiner = joinerAfter_;
     joinerAfter_ = false;
     char32_t c = charOf(key, code);
@@ -197,7 +209,7 @@ bool Composer::handleComposing(TextClient &client, const Key &key, int code) {
     // Alt+1 ... Alt+5: choose a candidate of the page. Other Alt+digits are the app's. The digit is the
     // key position when it is known (AZERTY gives other characters there).
     int digit = (code >= 10 && code <= 18) ? code - 10 : (sym >= FcitxKey_1 && sym <= FcitxKey_9 ? sym - FcitxKey_1 : -1);
-    if (mods == KeyStates{KeyState::Alt} && !rawStates_.test(KeyState::Shift) && digit >= 0) {
+    if (mods == KeyStates{KeyState::Alt} && digit >= 0) {
         int n = digit;
         int first = selected_ / kPageSize * kPageSize;
         if (n < kPageSize && first + n < static_cast<int>(list_.choices())) {
@@ -210,6 +222,7 @@ bool Composer::handleComposing(TextClient &client, const Key &key, int code) {
     if (mods.testAny(KeyStates{KeyState::Alt, KeyState::Ctrl, KeyState::Super})) {
         commit(client, KANMLI_ENTER);
         anchor_.reset();
+        joinerAfter_ = false;
         return false;
     }
 
@@ -271,6 +284,8 @@ bool Composer::handleComposing(TextClient &client, const Key &key, int code) {
     char32_t c = charOf(key, code);
     if (c == 0 || isControl(c)) {         // F1, Insert ...: keep the word, the app has the key
         commit(client, KANMLI_ENTER);
+        anchor_.reset();
+        joinerAfter_ = false;
         return false;
     }
     CandidateList l = core_.push(c);
@@ -287,11 +302,19 @@ bool Composer::handleComposing(TextClient &client, const Key &key, int code) {
     return true;
 }
 
+// The item to commit: the highlighted choice, or the raw Latin when a reopened word was one.
+int Composer::chosenIndex() const {
+    if (selected_ < static_cast<int>(list_.choices())) return list_.choiceIndex[static_cast<size_t>(selected_)];
+    for (size_t i = 0; i < list_.items.size(); i++) {
+        if (list_.items[i].kind == "RawLatin") return static_cast<int>(i);
+    }
+    return 0;
+}
+
 CommitResult Composer::commit(TextClient &client, unsigned how) {
     if (letterMode_) return commitLetter(client, how);
     bool before = lastArabic_;
-    int index = selected_ < static_cast<int>(list_.choices()) ? list_.choiceIndex[static_cast<size_t>(selected_)] : 0;
-    CommitResult r = core_.commit(index, how);
+    CommitResult r = core_.commit(chosenIndex(), how);
     client.commit(r.text + (r.space ? " " : ""));
     lastArabic_ = r.arabic || (r.kind == "Number" && before);
     if (r.kind == "Joiner" || how == KANMLI_PUNCT || r.text.empty()) {
@@ -363,11 +386,11 @@ void Composer::prune() {
 }
 
 // The token around the caret, Latin letters and digits included, so an edit that leaves Latin inside an
-// Arabic word is seen as such (and not learned).
-void Composer::noteLetter(TextClient &client, const std::string &letter) {
-    auto inWord = [](char32_t c) { return isArabicLetter(c) || isLetterOrDigit(c) || (c >= 0x0660 && c <= 0x0669); };
+// Arabic word is seen as such (and not learned). nullopt: the app does not tell its text.
+std::optional<std::pair<std::string, std::string>> Composer::tokenAround(TextClient &client) const {
+    auto inWord = [](char32_t c) { return isArabicLetter(c) || isLetterOrDigit(c); };
     auto before = client.textBefore(40), after = client.textAfter(40);
-    if (!before || !after) return;
+    if (!before || !after) return std::nullopt;
     std::u32string b, a;
     for (char32_t c : utf8::MakeUTF8CharRange(*before)) b.push_back(c);
     for (char32_t c : utf8::MakeUTF8CharRange(*after)) a.push_back(c);
@@ -378,6 +401,26 @@ void Composer::noteLetter(TextClient &client, const std::string &letter) {
     std::string left, right;
     for (size_t i = from; i < b.size(); i++) left += utf8::UCS4ToUTF8(b[i]);
     for (size_t i = 0; i < to; i++) right += utf8::UCS4ToUTF8(a[i]);
+    return std::make_pair(left, right);
+}
+
+// The app is about to delete next to the caret: an edited recent word there is no longer what was noted.
+void Composer::noteHostEdit(TextClient &client) {
+    auto token = tokenAround(client);
+    if (!token) return;
+    std::string word = token->first + token->second;
+    for (Written &w : history_) {
+        if (w.editedAt && w.word == word) {
+            w.word = w.original;
+            w.editedAt.reset();
+        }
+    }
+}
+
+void Composer::noteLetter(TextClient &client, const std::string &letter) {
+    auto token = tokenAround(client);
+    if (!token) return;
+    const std::string &left = token->first, &right = token->second;
     if (left.empty() && right.empty()) return;
     std::string oldWord = left + right, newWord = left + letter + right;
     // Only Arabic letters in an Arabic word: a Latin letter inside it teaches nothing.
@@ -422,6 +465,8 @@ bool Composer::reopenAfterBackspace(TextClient &client) {
     letterMode_ = false;
     show(client, l);
     // The choice that was made is highlighted (`sel` counts the items, the raw Latin one included).
+    // (When it was the raw Latin one, nothing in the list is highlighted and Space or Enter keep the Latin.)
+    selected_ = static_cast<int>(l.choiceIndex.size());
     for (size_t i = 0; i < l.choiceIndex.size(); i++) {
         if (l.choiceIndex[i] == l.sel) selected_ = static_cast<int>(i);
     }

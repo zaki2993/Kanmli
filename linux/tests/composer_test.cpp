@@ -508,6 +508,81 @@ int main() {
         check(!t.composer->key(other, Key(FcitxKey_BackSpace)) && !t.composer->composing(), "another context does not reopen the word of the first");
     }
 
+    {   // review round 2
+        Typist t;
+        t = Typist();   // Alt+Shift+2 picks the second word (Fcitx5 gives the key without Shift)
+        t.type("salam");
+        std::string second = t.choice(1);
+        t.press(Key(FcitxKey_at, KeyState::Alt), 11, KeyStates{KeyState::Alt, KeyState::Shift});
+        check(t.client.text == second + " ", "Alt+Shift+2 picks the second word", t.client.text);
+
+        t = Typist();   // a shortcut after a joiner: the next letter inside a word is a letter again
+        t.type("el");
+        t.key(FcitxKey_space);
+        t.key(FcitxKey_Left, KeyState::Ctrl);
+        t.client.text = "قدم";
+        t.client.after.clear();
+        t.client.caretAt(2);
+        t.type("i");
+        check(t.composer->letterMode(), "after a shortcut the joiner rule is over");
+        t.key(FcitxKey_Escape);
+
+        auto top = [](const std::filesystem::path &dir, const std::string &latin) {
+            Typist t(Settings{}, dir);
+            t.type(latin);
+            return t.choice(0);
+        };
+        // Route a for real: the reopened word is edited (two letters erased), not erased to nothing.
+        auto dirA = scratch() / "route-a";
+        {
+            Typist t(Settings{}, dirA);
+            t.type("9dim ");
+            t.key(FcitxKey_BackSpace);
+            t.key(FcitxKey_BackSpace);
+            t.key(FcitxKey_BackSpace);
+            t.key(FcitxKey_BackSpace);
+            check(t.list().raw == "9d", "route a: two letters erased", t.list().raw);
+            t.type("iim");
+            size_t i = 0;
+            while (i < t.list().choices() && t.choice(i) != "قديم") i++;
+            check(i < 5, "route a: قديم is on the first page for 9diim");
+            t.key(static_cast<KeySym>(FcitxKey_1 + i), KeyState::Alt);
+        }
+        check(top(dirA, "9dim") == "قديم", "route a: 9dim learns the other word", top(dirA, "9dim"));
+
+        // Arabic punctuation next to the word does not stop route b.
+        auto dirP = scratch() / "route-b-punct";
+        {
+            Typist t(Settings{}, dirP);
+            t.type("9dim ");
+            t.client.text = "قدم";
+            t.client.after = "،";
+            t.client.caretAt(2);
+            t.type("i");
+            t.key(FcitxKey_space);
+            t.client.caretAt(100);
+            t.type("daba ");
+        }
+        check(top(dirP, "9dim") == "قديم", "route b: an Arabic comma next to the word does not stop the learning", top(dirP, "9dim"));
+
+        // The letter is deleted again with Backspace: nothing is learned.
+        auto dirU = scratch() / "route-b-undo";
+        {
+            Typist t(Settings{}, dirU);
+            t.type("9dim ");
+            t.client.text = "قدم";
+            t.client.after.clear();
+            t.client.caretAt(2);
+            t.type("i");
+            t.key(FcitxKey_space);   // قدي|م
+            t.key(FcitxKey_BackSpace);   // the app deletes ي
+            check(t.client.text == "قد", "the letter is deleted again", t.client.text);
+            t.client.caretAt(100);
+            t.type("daba ");
+        }
+        check(top(dirU, "9dim") == "قدم", "guard: a letter that was deleted again teaches nothing", top(dirU, "9dim"));
+    }
+
     {   // a joiner's next word attaches: no letter mode
         Typist t;
         t.type("el ");
