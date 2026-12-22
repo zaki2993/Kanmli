@@ -66,6 +66,11 @@ target_link_libraries(kanmli PRIVATE kanmli_lib)
 target_compile_options(kanmli PRIVATE -Wall -Wextra)
 set_target_properties(kanmli PROPERTIES PREFIX "lib" OUTPUT_NAME kanmli)
 
+add_executable(kanmli-ctl src/ctl.cpp)
+target_link_libraries(kanmli-ctl PRIVATE kanmli_lib)
+target_compile_options(kanmli-ctl PRIVATE -Wall -Wextra)
+install(TARGETS kanmli-ctl DESTINATION "${CMAKE_INSTALL_BINDIR}")
+
 install(TARGETS kanmli DESTINATION "${FCITX_INSTALL_ADDONDIR}")
 install(FILES data/kanmli-addon.conf DESTINATION "${CMAKE_INSTALL_DATADIR}/fcitx5/addon" RENAME kanmli.conf)
 install(FILES data/kanmli-im.conf DESTINATION "${CMAKE_INSTALL_DATADIR}/fcitx5/inputmethod" RENAME kanmli.conf)
@@ -100,3 +105,6 @@ add_executable(composer_test tests/composer_test.cpp)
 target_link_libraries(composer_test PRIVATE kanmli_lib)
 add_test(NAME composer_test COMMAND composer_test)
 set_tests_properties(composer_test PROPERTIES ENVIRONMENT "KANMLI_DATA=${CMAKE_BINARY_DIR}/testdata")
+
+add_test(NAME ctl_test COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/ctl_test.sh" $<TARGET_FILE:kanmli-ctl>)
+set_tests_properties(ctl_test PROPERTIES ENVIRONMENT "KANMLI_DATA=${CMAKE_BINARY_DIR}/testdata")

@@ -37,6 +37,9 @@ struct CommitResult {
     std::string text;
     bool space = false;
     std::string latin;
+    // The key of the word in the core (for corrections), and its rank in the list.
+    std::string key;
+    int rank = 0;
     bool arabic = false;
     std::string kind;
 };
@@ -74,6 +77,15 @@ public:
     void setDialect(unsigned dialect);
     void setLearning(bool on);
     void flush();
+
+    // The word again as its list, with the choice that was made (Backspace after a commit).
+    CandidateList reopen(const std::string &latin, int rank);
+    // A word that was reopened or deleted right after it was typed: its pending vote is cancelled.
+    void cancelWeak(const std::string &key, const std::string &word);
+    // The user replaced `wrong` by `final` for this key: learn it.
+    void correct(const std::string &key, const std::string &wrong, const std::string &final);
+    // Letters for 1-2 Latin characters typed inside an Arabic word (pos 0 start, 1 middle, 2 end).
+    std::vector<std::string> letters(const std::string &latin, int pos);
 
 private:
     Kanmli *kn_ = nullptr;

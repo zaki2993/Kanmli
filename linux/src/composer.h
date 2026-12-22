@@ -2,8 +2,11 @@
 // field and the screen sit behind TextClient, so the rules can be tested with a mock.
 #pragma once
 
+#include <chrono>
 #include <functional>
+#include <optional>
 #include <string>
+#include <vector>
 #include <fcitx-utils/key.h>
 
 #include "core.h"
@@ -25,6 +28,12 @@ public:
     virtual void toast(const std::string &text) = 0;
     // The page of the candidate window now (the user may have turned it with the mouse), or -1.
     virtual int shownPage() const { return -1; }
+    // The text just before / after the caret, up to `chars` characters (not bytes). nullopt: the app does
+    // not say, or text is selected. An app that says nothing makes Backspace and letters work as before.
+    virtual std::optional<std::string> textBefore(size_t) const { return std::nullopt; }
+    virtual std::optional<std::string> textAfter(size_t) const { return std::nullopt; }
+    // Delete `chars` characters before the caret. False if the app cannot.
+    virtual bool deleteBefore(size_t) { return false; }
 };
 
 struct Settings {
@@ -32,6 +41,8 @@ struct Settings {
     // The dialect used before: Ctrl+Shift+D switches between the two.
     Dialect previous = Dialect::Standard;
     bool learning = true;
+    // On AZERTY keyboards the number-row keys of 2 3 5 6 7 8 9 give digits (they are Arabizi letters).
+    bool azertyDigits = true;
 
     // `previous`, but never the current one.
     Dialect other() const {
@@ -47,8 +58,9 @@ public:
     // Applies the settings to the core.
     Composer(Core &core, const Settings &settings);
 
-    // A key press. False: the key is not used, the app has it.
-    bool key(TextClient &client, const fcitx::Key &key);
+    // A key press; `code` is the key position (the X keycode, 0 if not known). False: the key is not
+    // used, the app has it.
+    bool key(TextClient &client, const fcitx::Key &key, int code = 0);
     // A row was clicked in the candidate window.
     void pick(TextClient &client, int index);
     // The user left Kanmli for another input method: keep the highlighted word.
@@ -72,10 +84,32 @@ public:
     int selected() const { return selected_; }
     void *context() const { return context_; }
     const Settings &settings() const { return settings_; }
+    // Typing 1-2 Latin characters touching an Arabic word: the list offers letters, not words.
+    bool letterMode() const { return letterMode_; }
+
+    // How long a correction may follow its word.
+    static constexpr std::chrono::seconds kWindow{120};
+    using Clock = std::chrono::steady_clock;
+    // The time, for tests.
+    std::function<Clock::time_point()> now = Clock::now;
 
 private:
-    bool handleComposing(TextClient &client, const fcitx::Key &key);
-    bool handleIdle(TextClient &client, const fcitx::Key &key);
+    bool handleComposing(TextClient &client, const fcitx::Key &key, int code);
+    bool handleIdle(TextClient &client, const fcitx::Key &key, int code);
+    // The character of a key, with the AZERTY digit rule.
+    char32_t charOf(const fcitx::Key &key, int code) const;
+    // Backspace with nothing being typed, right after a word: bring the word back with its list.
+    bool reopenAfterBackspace(TextClient &client);
+    // 0 / 1 / 2 when an Arabic letter touches the caret after it / on both sides / before it.
+    std::optional<int> touchingArabic(TextClient &client, bool afterJoiner) const;
+    CommitResult commitLetter(TextClient &client, unsigned how);
+    // After a word: learn a correction if it replaced the word that was reopened, then remember the word.
+    void noteCommit(const CommitResult &r);
+    // The word around the caret was edited with a letter: remember its new form (route b).
+    void noteLetter(TextClient &client, const std::string &letter);
+    // Learn the corrections of words edited in place.
+    void finalize();
+    void prune();
     // Commit the chosen word; `how` is a KANMLI_* commit kind.
     CommitResult commit(TextClient &client, unsigned how);
     void show(TextClient &client, const CandidateList &list);
@@ -97,6 +131,34 @@ private:
     bool navigated_ = false;
     // The text just before the caret is Arabic, so , ; ? become Arabic punctuation.
     bool lastArabic_ = false;
+
+    // The word last committed, for Backspace to bring it back (Composer.swift `Anchor`).
+    struct Anchor {
+        std::string key, latin, word;
+        int rank = 0;
+        // A space followed the word: the first Backspace lets the app delete it, the next one reopens.
+        bool trailingSpace = false;
+    };
+    std::optional<Anchor> anchor_;
+    // A word reopened with Backspace, and a reopened word erased to nothing (waiting for a retype).
+    struct Recent {
+        std::string key, word;
+        Clock::time_point time;
+    };
+    std::optional<Recent> reopened_, erased_;
+    // Words committed in the last two minutes, so a letter added inside one is learned as a correction.
+    // Kept in memory only, never stored or logged.
+    struct Written {
+        std::string key, original, word;
+        Clock::time_point time;
+        std::optional<Clock::time_point> editedAt;
+    };
+    std::vector<Written> history_;
+    static constexpr size_t kHistorySize = 8;
+    bool letterMode_ = false;
+    int letterPos_ = 1;
+    // Right after a joiner (ال, و): the next word attaches, no letter mode.
+    bool joinerAfter_ = false;
 };
 
 }  // namespace kanmli

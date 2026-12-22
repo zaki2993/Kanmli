@@ -79,6 +79,8 @@ CommitResult Core::commit(int index, unsigned how) {
     r.text = j.str("t");
     r.space = j.flag("space");
     r.latin = j.str("latin");
+    r.key = j.str("key");
+    r.rank = j.integer("rank");
     r.arabic = j.flag("arabic");
     r.kind = j.str("kind");
     return r;
@@ -100,6 +102,27 @@ void Core::setLearning(bool on) {
 
 void Core::setDialect(unsigned dialect) {
     if (kn_) kanmli_set_dialect(kn_, dialect);
+}
+
+CandidateList Core::reopen(const std::string &latin, int rank) {
+    return kn_ ? toList(kanmli_reopen(kn_, latin.c_str(), static_cast<uint32_t>(rank < 0 ? 0 : rank))) : CandidateList{};
+}
+
+void Core::cancelWeak(const std::string &key, const std::string &word) {
+    if (kn_) kanmli_cancel_weak(kn_, key.c_str(), word.c_str());
+}
+
+void Core::correct(const std::string &key, const std::string &wrong, const std::string &final) {
+    if (kn_) kanmli_correct(kn_, key.c_str(), wrong.c_str(), final.c_str());
+}
+
+std::vector<std::string> Core::letters(const std::string &latin, int pos) {
+    std::vector<std::string> out;
+    if (!kn_) return out;
+    const char *json = kanmli_letters(kn_, latin.c_str(), static_cast<uint32_t>(pos < 0 ? 0 : pos));
+    if (!json) return out;
+    for (const Json &i : JsonParser::parse(json).at("items").array) out.push_back(i.str("t"));
+    return out;
 }
 
 void Core::flush() {

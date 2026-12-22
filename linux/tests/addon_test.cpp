@@ -284,6 +284,32 @@ void run(Instance &inst) {
     frontend->call<ITestFrontend::sendKeyEvent>(uuid2, Key(FcitxKey_comma), true);
     frontend->call<ITestFrontend::destroyInputContext>(uuid2);
 
+    // Backspace after a word, twice: the word comes back as Latin, when the app tells its text.
+    ic->setCapabilityFlags(CapabilityFlags{CapabilityFlag::Preedit, CapabilityFlag::SurroundingText});
+    ic->focusIn();
+    frontend->call<ITestFrontend::pushCommitExpectation>("\xd8\xb3\xd9\x84\xd8\xa7\xd9\x85 ");
+    type("slm ");
+    CHECK(!press(Key(FcitxKey_BackSpace)));   // the app deletes the space
+    ic->surroundingText().setText("\xd8\xb3\xd9\x84\xd8\xa7\xd9\x85", 4, 4);
+    CHECK(press(Key(FcitxKey_BackSpace)));
+    CHECK(preedit() == "slm");
+    frontend->call<ITestFrontend::pushCommitExpectation>("slm");
+    press(Key(FcitxKey_Escape));
+    // An app that does not tell its text: Backspace is the app's.
+    ic->setCapabilityFlags(CapabilityFlag::Preedit);
+    type("slm");
+    frontend->call<ITestFrontend::pushCommitExpectation>(candidate(0) + " ");
+    type(" ");
+    CHECK(!press(Key(FcitxKey_BackSpace)));
+    CHECK(!press(Key(FcitxKey_BackSpace)));
+    CHECK(preedit().empty());
+    // AZERTY: the key at the place of 2 gives 2.
+    CHECK(frontend->call<ITestFrontend::sendKeyEvent>(uuid, Key(FcitxKey_eacute, KeyStates{}, 11), false));
+    frontend->call<ITestFrontend::sendKeyEvent>(uuid, Key(FcitxKey_eacute, KeyStates{}, 11), true);
+    CHECK(preedit() == "2");
+    frontend->call<ITestFrontend::pushCommitExpectation>("2");
+    press(Key(FcitxKey_Escape));
+
     // A settings page that sends only one option must not reset the others.
     RawConfig egypt;
     egypt.setValueByPath("Dialect", "Egyptian");
