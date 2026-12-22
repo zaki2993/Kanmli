@@ -6,7 +6,8 @@
 #   linux/scripts/uninstall.sh --purge      also delete your learned words and settings (asks first)
 #   linux/scripts/uninstall.sh --no-restart do not restart Fcitx5
 #
-# Installed with the package? Use: sudo pacman -Rns kanmli-fcitx5-git
+# Installed with the package? The files are left to pacman (sudo pacman -Rns kanmli-fcitx5-git),
+# but --profile and --purge still work.
 # PREFIX=/usr is where install.sh puts the files. DESTDIR=/some/folder removes from that folder
 # only, without sudo and without touching your profile, settings or Fcitx5.
 set -euo pipefail
@@ -22,7 +23,6 @@ for arg in "$@"; do
     *) echo "unknown option: $arg"; exit 2 ;;
   esac
 done
-
 if [ "$RESTART" = 0 ] && { [ "$PROFILE" = 1 ] || [ "$PURGE" = 1 ]; }; then
   echo "--profile and --purge need Fcitx5 to stop: run without --no-restart"
   exit 2
@@ -38,30 +38,40 @@ FILES=(
 )
 DATA="${KANMLI_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/kanmli}"
 CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
-
-# Refuse to delete files that a package owns: pacman must remove them.
-if [ -z "${DESTDIR:-}" ] && command -v pacman >/dev/null 2>&1 \
-   && pacman -Qo "${FILES[0]}" >/dev/null 2>&1; then
-  echo "pacman owns these files: $(pacman -Qo "${FILES[0]}")"
-  echo "run: sudo pacman -Rns kanmli-fcitx5-git"
-  exit 1
-fi
+UID_NOW="$(id -u)"
 
 echo "== remove files"
 EXISTING=()
 for f in "${FILES[@]}"; do
   if [ -e "${DESTDIR:-}$f" ] || [ -L "${DESTDIR:-}$f" ]; then EXISTING+=("${DESTDIR:-}$f"); fi
 done
-if [ "${#EXISTING[@]}" = 0 ]; then
+
+# Files that a package owns are left to pacman.
+OWNED=0
+if [ -z "${DESTDIR:-}" ] && command -v pacman >/dev/null 2>&1; then
+  for f in "${EXISTING[@]}"; do
+    if pacman -Qo "$f" >/dev/null 2>&1; then OWNED=1; fi
+  done
+fi
+
+if [ "$OWNED" = 1 ]; then
+  echo "pacman owns these files: left in place. Run: sudo pacman -Rns kanmli-fcitx5-git"
+elif [ "${#EXISTING[@]}" = 0 ]; then
   echo "no Kanmli files under ${DESTDIR:-}$PREFIX"
 else
   printf 'remove %s\n' "${EXISTING[@]}"
-  if [ -n "${DESTDIR:-}" ] || [ -w "$PREFIX" ]; then
-    rm -f -- "${EXISTING[@]}"
-    rmdir --ignore-fail-on-non-empty "${DESTDIR:-}$PREFIX/share/kanmli" 2>/dev/null || true
-  else
+  need_sudo=0
+  if [ -z "${DESTDIR:-}" ]; then
+    for f in "${EXISTING[@]}"; do
+      if [ ! -w "$(dirname "$f")" ]; then need_sudo=1; fi
+    done
+  fi
+  if [ "$need_sudo" = 1 ]; then
     sudo rm -f -- "${EXISTING[@]}"
     sudo rmdir --ignore-fail-on-non-empty "$PREFIX/share/kanmli" 2>/dev/null || true
+  else
+    rm -f -- "${EXISTING[@]}"
+    rmdir --ignore-fail-on-non-empty "${DESTDIR:-}$PREFIX/share/kanmli" 2>/dev/null || true
   fi
 fi
 
@@ -70,16 +80,55 @@ if [ -n "${DESTDIR:-}" ]; then
   exit 0
 fi
 
-# Delete every item named kanmli from the profile and number the others again, so that no gap is left.
-# Fcitx5 writes this file when it stops, so it must be stopped first.
+fcitx5_running() {
+  pgrep -u "$UID_NOW" -x fcitx5 >/dev/null 2>&1
+}
+
+# True if the Omarchy service runs Fcitx5 for this user.
+service_active() {
+  systemctl --user cat omarchy-fcitx5.service >/dev/null 2>&1 \
+    && systemctl --user is-active --quiet omarchy-fcitx5.service
+}
+
+WAS_RUNNING=0
+STOPPED_SERVICE=0
+stop_fcitx5() {
+  if service_active; then
+    WAS_RUNNING=1
+    STOPPED_SERVICE=1
+    systemctl --user stop omarchy-fcitx5.service
+  fi
+  if fcitx5_running; then
+    WAS_RUNNING=1
+    pkill -u "$UID_NOW" -x fcitx5 || true
+  fi
+  for _ in 1 2 3 4 5 6 7 8 9 10; do fcitx5_running || break; sleep 0.5; done
+  if fcitx5_running; then
+    echo "Fcitx5 did not stop: nothing changed in your profile or data. Stop it, then run this again."
+    return 1
+  fi
+}
+
+# Start Fcitx5 again, but only if it ran before.
+start_fcitx5() {
+  if [ "$WAS_RUNNING" != 1 ]; then return; fi
+  if [ "$STOPPED_SERVICE" = 1 ]; then
+    systemctl --user start omarchy-fcitx5.service
+  else
+    fcitx5 -d -r >/dev/null 2>&1 || echo "could not start Fcitx5: start it yourself"
+  fi
+}
+
+# Delete every item named kanmli from the profile and number the others again, so that no gap is
+# left. If Kanmli was the default input method, the key goes too (Fcitx5 then picks the first one).
 remove_from_profile() {
-  local profile="$CONFIG_HOME/fcitx5/profile"
-  if [ ! -f "$profile" ] || ! grep -q '^Name=kanmli$' "$profile"; then
-    echo "Kanmli is not in $profile"
+  local profile="$CONFIG_HOME/fcitx5/profile" tmp
+  if [ ! -f "$profile" ]; then
+    echo "no $profile"
     return
   fi
-  cp "$profile" "$profile.before-uninstall"
-  awk '
+  tmp="$(mktemp "$profile.new.XXXXXX")"
+  tr -d '\r' < "$profile" | awk '
     function flush(   i) {
       if (head == "") return
       if (isitem && name == "kanmli") { head = ""; n = 0; return }
@@ -103,52 +152,52 @@ remove_from_profile() {
     $0 == "DefaultIM=kanmli" { next }
     { body[++n] = $0; if ($0 ~ /^Name=/) name = substr($0, 6) }
     END { flush() }
-  ' "$profile.before-uninstall" > "$profile"
+  ' > "$tmp" || { rm -f "$tmp"; echo "could not rewrite $profile: it is unchanged"; return 1; }
+  if cmp -s "$tmp" "$profile"; then
+    rm -f "$tmp"
+    echo "Kanmli is not in $profile"
+    return
+  fi
+  cp "$profile" "$profile.before-uninstall"
+  mv "$tmp" "$profile"
   echo "Kanmli removed from $profile (the old one is $profile.before-uninstall)"
 }
 
 purge_data() {
-  local conf="$CONFIG_HOME/fcitx5/conf/kanmli.conf"
+  local conf="$CONFIG_HOME/fcitx5/conf/kanmli.conf" log
+  case "$DATA" in
+    /*/kanmli) ;;
+    *) echo "$DATA is not an absolute path that ends in /kanmli: not deleted"; return ;;
+  esac
+  log="$(dirname "$DATA")/kanmli.log"
   echo "this deletes your learned words and settings:"
   echo "  $DATA"
   echo "  $conf"
+  echo "  $log"
   if [ ! -t 0 ]; then echo "no terminal to ask: not deleted"; return; fi
-  read -r -p "type yes to delete them: " answer
+  read -r -p "type yes to delete them: " answer || answer=""
   if [ "$answer" = yes ]; then
     rm -rf -- "$DATA"
-    rm -f -- "$conf"
+    rm -f -- "$conf" "$log"
     echo "deleted"
   else
     echo "kept"
   fi
 }
 
-restart_fcitx5() {
-  if systemctl --user cat omarchy-fcitx5.service >/dev/null 2>&1; then
-    systemctl --user restart omarchy-fcitx5.service
-  else
-    pkill -x fcitx5 || true
-    fcitx5 -d -r >/dev/null 2>&1 || echo "could not start Fcitx5: start it yourself"
-  fi
-}
-
-stop_fcitx5() {
-  if systemctl --user cat omarchy-fcitx5.service >/dev/null 2>&1; then
-    systemctl --user stop omarchy-fcitx5.service
-  else
-    pkill -x fcitx5 || true
-    for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -x fcitx5 >/dev/null || break; sleep 0.5; done
-  fi
-}
-
 if [ "$PROFILE" = 1 ] || [ "$PURGE" = 1 ]; then
   echo "== stop Fcitx5"
-  stop_fcitx5
-  trap restart_fcitx5 EXIT
+  stop_fcitx5 || { start_fcitx5; exit 1; }
+  trap start_fcitx5 EXIT
   if [ "$PROFILE" = 1 ]; then remove_from_profile; fi
   if [ "$PURGE" = 1 ]; then purge_data; fi
 elif [ "$RESTART" = 1 ]; then
   echo "== restart Fcitx5"
-  restart_fcitx5
+  if service_active || fcitx5_running; then
+    stop_fcitx5 || exit 1
+    start_fcitx5
+  else
+    echo "Fcitx5 is not running: not started"
+  fi
 fi
 echo "== Kanmli removed."
