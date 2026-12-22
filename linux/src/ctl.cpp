@@ -1,5 +1,7 @@
 // kanmli-ctl: look at and change what Kanmli learned (the macOS menu items, as commands).
 #include <cmath>
+#include <cstdlib>
+#include <ctime>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -20,7 +22,15 @@ const char *kUsage =
     "  export FILE            write what was learned to FILE\n"
     "  import FILE            add what FILE has to what was learned\n"
     "  forget LATIN [WORD]    forget one learned word (no WORD: forget the Latin text kept as typed)\n"
-    "Changing commands stop if Fcitx5 is running (it holds the learned words); add --force to go on.\n";
+    "Changing commands stop if Fcitx5 is running (it holds the learned words); add --force to go on.\n"
+    "While Fcitx5 runs, recent, score and export show the words as they were when the command started.\n";
+
+// A positive number, or 0 if `text` is not one.
+unsigned positive(const std::string &text) {
+    char *end = nullptr;
+    long v = std::strtol(text.c_str(), &end, 10);
+    return (end && *end == '\0' && !text.empty() && v > 0 && v < 100000) ? static_cast<unsigned>(v) : 0;
+}
 
 // Is a process called fcitx5 running?
 bool fcitxRuns() {
@@ -59,6 +69,14 @@ int main(int argc, char **argv) {
         std::fputs("Fcitx5 is running. Stop it first (or use --force), so it does not overwrite the change.\n", stderr);
         return 1;
     }
+    if ((cmd == "recent" || cmd == "score") && args.size() > 2) {
+        std::fputs(kUsage, stderr);
+        return 2;
+    }
+    if ((cmd == "recent" || cmd == "score") && args.size() == 2 && positive(args[1]) == 0) {
+        std::fprintf(stderr, "kanmli-ctl: %s needs a number above 0\n", cmd.c_str());
+        return 2;
+    }
     if ((cmd == "export" || cmd == "import") && args.size() != 2) {
         std::fputs(kUsage, stderr);
         return 2;
@@ -74,14 +92,19 @@ int main(int argc, char **argv) {
         std::fprintf(stderr, "kanmli-ctl: cannot open the model %s\n", paths.model.c_str());
         return 1;
     }
+    // The days of the score are local days, as in the addon.
+    std::time_t clock = std::time(nullptr);
+    std::tm local{};
+    localtime_r(&clock, &local);
+    kanmli_set_utc_offset(kn, static_cast<int32_t>(local.tm_gmtoff));
     int status = 0;
     if (cmd == "recent") {
-        unsigned n = args.size() > 1 ? static_cast<unsigned>(std::max(1, std::atoi(args[1].c_str()))) : 10;
+        unsigned n = args.size() > 1 ? positive(args[1]) : 10;
         for (const kanmli::Json &i : kanmli::JsonParser::parse(kanmli_recent(kn, n)).array) {
             std::printf("%s\t%s\n", i.str("latin").c_str(), i.flag("raw") ? "(the Latin text as typed)" : i.str("word").c_str());
         }
     } else if (cmd == "score") {
-        unsigned days = args.size() > 1 ? static_cast<unsigned>(std::max(1, std::atoi(args[1].c_str()))) : 7;
+        unsigned days = args.size() > 1 ? positive(args[1]) : 7;
         kanmli::Json t = kanmli::JsonParser::parse(kanmli_score(kn, days));
         int committed = t.integer("committed"), kept = t.integer("kept");
         if (committed == 0) {
@@ -108,7 +131,10 @@ int main(int argc, char **argv) {
         kanmli_forget_item(kn, args[1].c_str(), args.size() > 2 ? args[2].c_str() : "");
         std::puts("Forgotten");
     }
-    kanmli_flush(kn, 1000);
+    if (changes && !kanmli_flush(kn, 1000)) {
+        std::fputs("kanmli-ctl: the change could not be written to disk\n", stderr);
+        status = 1;
+    }
     kanmli_close(kn);
     return status;
 }

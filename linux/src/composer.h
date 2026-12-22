@@ -60,7 +60,9 @@ public:
 
     // A key press; `code` is the key position (the X keycode, 0 if not known). False: the key is not
     // used, the app has it.
-    bool key(TextClient &client, const fcitx::Key &key, int code = 0);
+    // `raw` are the modifiers as the keyboard gave them: Fcitx5 removes Shift and AltGr from the key of a
+    // printable character, and the AZERTY rule needs them (default: the states of `key`).
+    bool key(TextClient &client, const fcitx::Key &key, int code = 0, std::optional<fcitx::KeyStates> raw = std::nullopt);
     // A row was clicked in the candidate window.
     void pick(TextClient &client, int index);
     // The user left Kanmli for another input method: keep the highlighted word.
@@ -69,7 +71,8 @@ public:
     void redraw(TextClient &client);
     // Drop the word being typed and everything about the text before it. Returns the context that
     // had the word (null if none), so that its window can be hidden.
-    void *forget();
+    // `keepHistory`: the app only moved the caret or reset; the recent words stay for the letter route.
+    void *forget(bool keepHistory = false);
 
     // Choose a dialect; the one it replaces becomes the other end of Ctrl+Shift+D.
     void setDialect(Dialect d);
@@ -98,6 +101,8 @@ private:
     bool handleIdle(TextClient &client, const fcitx::Key &key, int code);
     // The character of a key, with the AZERTY digit rule.
     char32_t charOf(const fcitx::Key &key, int code) const;
+    // Letters for the Latin characters of the open word (letter mode), in `list_`.
+    void rebuildLetters();
     // Backspace with nothing being typed, right after a word: bring the word back with its list.
     bool reopenAfterBackspace(TextClient &client);
     // 0 / 1 / 2 when an Arabic letter touches the caret after it / on both sides / before it.
@@ -154,6 +159,11 @@ private:
         std::optional<Clock::time_point> editedAt;
     };
     std::vector<Written> history_;
+    // The key states of the key being handled, as the keyboard gave them.
+    fcitx::KeyStates rawStates_;
+    // The context of the last key: another one starts with no memory of the text before.
+    void *lastContext_ = nullptr;
+    void dropMemory();
     static constexpr size_t kHistorySize = 8;
     bool letterMode_ = false;
     int letterPos_ = 1;

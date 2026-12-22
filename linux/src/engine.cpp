@@ -52,8 +52,13 @@ public:
     std::optional<std::string> textBefore(size_t chars) const override { return around(chars, true); }
     std::optional<std::string> textAfter(size_t chars) const override { return around(chars, false); }
     bool deleteBefore(size_t chars) override {
-        if (!ic_->capabilityFlags().test(CapabilityFlag::SurroundingText)) return false;
+        const SurroundingText &st = ic_->surroundingText();
+        if (!ic_->capabilityFlags().test(CapabilityFlag::SurroundingText) || !st.isValid() || st.cursor() != st.anchor() ||
+            st.cursor() < chars)
+            return false;
         ic_->deleteSurroundingText(-static_cast<int>(chars), static_cast<unsigned>(chars));
+        // The app tells its new text later; the copy here must not show the deleted word meanwhile.
+        ic_->surroundingText().deleteText(-static_cast<int>(chars), static_cast<unsigned>(chars));
         return true;
     }
     int shownPage() const override {
@@ -72,6 +77,7 @@ private:
         if (length == utf8::INVALID_LENGTH || st.cursor() > length) return std::nullopt;
         size_t from = before ? (st.cursor() > chars ? st.cursor() - chars : 0) : st.cursor();
         size_t to = before ? st.cursor() : std::min(length, st.cursor() + chars);
+        if (from == to) return std::string();
         auto begin = utf8::nextNChar(text.begin(), from);
         auto end = utf8::nextNChar(begin, to - from);
         return std::string(begin, end);
@@ -163,7 +169,7 @@ void KanmliEngine::deactivate(const InputMethodEntry &, InputContextEvent &event
 void KanmliEngine::reset(const InputMethodEntry &, InputContextEvent &event) {
     // The app moved the caret or cleared the field: the word is not wanted there.
     // Also when idle: the Arabic-punctuation state and the core context belong to the old caret place.
-    if (composer_->forget() || shown_.get() == event.inputContext()) hideShown();
+    if (composer_->forget(true) || shown_.get() == event.inputContext()) hideShown();
 }
 
 void KanmliEngine::keyEvent(const InputMethodEntry &, KeyEvent &event) {
@@ -175,7 +181,7 @@ void KanmliEngine::keyEvent(const InputMethodEntry &, KeyEvent &event) {
         hideShown();
     }
     FcitxClient client(*this, ic);
-    bool used = composer_->key(client, event.key(), event.rawKey().code());
+    bool used = composer_->key(client, event.key(), event.rawKey().code(), event.rawKey().states());
     if (config_.debug.value()) {
         // The kind of key only: never the letters typed.
         char32_t c = Key::keySymToUnicode(event.key().sym());

@@ -15,6 +15,9 @@ fail() { echo "FAIL ctl_test: $*" >&2; exit 1; }
 "$ctl" forget 9dim --force | grep -q "Forgotten" || fail "forget"
 "$ctl" import /nonexistent --force 2>/dev/null && fail "import of a missing file must fail"
 set +e
+"$ctl" recent foo 2>/dev/null; [ $? -eq 2 ] || fail "recent with a bad number: exit 2"
+"$ctl" score 0 2>/dev/null; [ $? -eq 2 ] || fail "score 0: exit 2"
+"$ctl" score 7 extra 2>/dev/null; [ $? -eq 2 ] || fail "score with extra arguments: exit 2"
 "$ctl" 2>/dev/null; [ $? -eq 2 ] || fail "no command: usage, exit 2"
 "$ctl" nonsense 2>/dev/null; [ $? -eq 2 ] || fail "unknown command: usage, exit 2"
 set -e

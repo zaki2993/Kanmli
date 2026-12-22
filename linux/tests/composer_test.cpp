@@ -143,8 +143,8 @@ struct Typist {
         core = std::make_unique<Core>(p);
         composer = std::make_unique<Composer>(*core, s);
     }
-    void press(const Key &k, int code = 0) {
-        if (!composer->key(client, k, code)) client.host(k);
+    void press(const Key &k, int code = 0, std::optional<KeyStates> raw = std::nullopt) {
+        if (!composer->key(client, k, code, raw)) client.host(k);
     }
     void key(KeySym sym, KeyStates mods = KeyStates{}, int code = 0) { press(Key(sym, mods), code); }
     void type(const std::string &s) {
@@ -474,6 +474,40 @@ int main() {
         t.key(FcitxKey_Escape);
     }
 
+    {   // review round 1: the keyboard's own modifiers, letter mode and the dialect, state that must not leak
+        Typist t;   // Shift+2 on QWERTY is @: Fcitx5 gives the key without Shift, the raw states have it
+        t.press(Key(FcitxKey_at), 11, KeyStates{KeyState::Shift});
+        check(!t.composer->composing() && t.client.text == "@", "QWERTY Shift+2 stays @ (raw Shift)", t.client.text);
+        t = Typist();   // AltGr+2 on AZERTY is ~
+        t.press(Key(FcitxKey_asciitilde), 11, KeyStates{KeyState::Mod5});
+        check(!t.composer->composing() && t.client.text == "~", "AZERTY AltGr+2 stays ~ (raw AltGr)", t.client.text);
+
+        t = Typist();   // Ctrl+Shift+D inside letter mode keeps the letters
+        t.type("9dim ");
+        t.client.text = "قدم";
+        t.client.after.clear();
+        t.client.caretAt(2);
+        t.type("i");
+        check(t.composer->letterMode() && t.choice(0) == "ي", "precondition: letter list");
+        t.key(FcitxKey_d, kCtrlShift);
+        check(t.composer->letterMode() && t.choice(0) == "ي" && t.list().raw == "i", "the dialect switch keeps the letters", t.choice(0));
+        t.key(FcitxKey_space);
+        check(t.client.text == "قدي" && t.client.after == "م", "and Space inserts the letter", t.client.text);
+
+        t = Typist();   // Left while a word is open: the old anchor does not reopen later
+        t.type("daba");
+        t.key(FcitxKey_Left);
+        t.key(FcitxKey_BackSpace);
+        check(!t.composer->composing(), "no reopen after a cursor key");
+
+        t = Typist();   // another context does not inherit the anchor
+        t.type("daba ");
+        t.key(FcitxKey_BackSpace);
+        MockClient other;
+        other.text = t.client.text;
+        check(!t.composer->key(other, Key(FcitxKey_BackSpace)) && !t.composer->composing(), "another context does not reopen the word of the first");
+    }
+
     {   // a joiner's next word attaches: no letter mode
         Typist t;
         t.type("el ");
@@ -515,6 +549,7 @@ int main() {
             Typist t(Settings{}, dirB);
             t.type("9dim ");
             t.client.text = "قدم";
+            t.composer->forget(true);   // the app resets Fcitx5 when the caret moves: the recent words stay
             t.client.caretAt(2);
             t.type("i");
             t.key(FcitxKey_space);

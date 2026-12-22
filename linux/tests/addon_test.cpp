@@ -309,6 +309,13 @@ void run(Instance &inst) {
     CHECK(preedit() == "2");
     frontend->call<ITestFrontend::pushCommitExpectation>("2");
     press(Key(FcitxKey_Escape));
+    // Shift+2 (@) and AltGr+2 are not the digit: Fcitx5 removes Shift and AltGr from the key it gives.
+    CHECK(!frontend->call<ITestFrontend::sendKeyEvent>(uuid, Key(FcitxKey_at, KeyState::Shift, 11), false));
+    frontend->call<ITestFrontend::sendKeyEvent>(uuid, Key(FcitxKey_at, KeyState::Shift, 11), true);
+    CHECK(preedit().empty());
+    CHECK(!frontend->call<ITestFrontend::sendKeyEvent>(uuid, Key(FcitxKey_asciitilde, KeyState::Mod5, 11), false));
+    frontend->call<ITestFrontend::sendKeyEvent>(uuid, Key(FcitxKey_asciitilde, KeyState::Mod5, 11), true);
+    CHECK(preedit().empty());
 
     // A settings page that sends only one option must not reset the others.
     RawConfig egypt;
