@@ -527,6 +527,42 @@ int main() {
         check(t.composer->letterMode(), "after a shortcut the joiner rule is over");
         t.key(FcitxKey_Escape);
 
+        t = Typist(Settings{Dialect::Darija, Dialect::Standard, false});   // learning off
+        t.type("salam");
+        t.key(FcitxKey_Escape);
+        t.key(FcitxKey_BackSpace);
+        check(t.composer->composing() && t.composer->selected() >= static_cast<int>(t.list().choices()),
+              "reopen after Esc highlights the Latin", std::to_string(t.composer->selected()));
+        t.client.page = 0;
+        t.key(FcitxKey_Return);
+        check(t.client.text == "salam", "Enter keeps the Latin that was highlighted", t.client.text);
+        t = Typist(Settings{Dialect::Darija, Dialect::Standard, false});
+        t.type("salam");
+        t.key(FcitxKey_Escape);
+        t.key(FcitxKey_BackSpace);
+        t.key(FcitxKey_Down);
+        check(t.composer->selected() == 0, "Down leaves the raw Latin for the first word", std::to_string(t.composer->selected()));
+
+        t = Typist();   // the app reports the inline preedit as text: the letter route still learns
+        {
+            auto dirI = scratch() / "route-b-preedit";
+            {
+                Typist u(Settings{}, dirI);
+                u.type("9dim ");
+                u.client.text = "قد";
+                u.client.after = "م";
+                u.type("i");
+                u.client.text += "i";   // the app shows the preedit in its text
+                u.key(FcitxKey_space);
+                u.client.text = "قديم";
+                u.client.after.clear();
+                u.type("daba ");
+            }
+            Typist u(Settings{}, dirI);
+            u.type("9dim");
+            check(u.choice(0) == "قديم", "route b: an inline preedit in the text does not stop the learning", u.choice(0));
+        }
+
         auto top = [](const std::filesystem::path &dir, const std::string &latin) {
             Typist t(Settings{}, dir);
             t.type(latin);
@@ -546,7 +582,8 @@ int main() {
             size_t i = 0;
             while (i < t.list().choices() && t.choice(i) != "قديم") i++;
             check(i < 5, "route a: قديم is on the first page for 9diim");
-            t.key(static_cast<KeySym>(FcitxKey_1 + i), KeyState::Alt);
+            for (size_t k = 0; k < i; k++) t.key(FcitxKey_Down);
+            t.key(FcitxKey_Return);
         }
         check(top(dirA, "9dim") == "قديم", "route a: 9dim learns the other word", top(dirA, "9dim"));
 
@@ -612,8 +649,9 @@ int main() {
             size_t i = 0;
             while (i < t.list().choices() && t.choice(i) != "قديم") i++;
             check(i < 5, "route a: قديم is on the first page for 9diim");
-            t.key(static_cast<KeySym>(FcitxKey_1 + i), KeyState::Alt);
-            wanted = t.client.text.substr(0, t.client.text.size() - 1);
+            for (size_t k = 0; k < i; k++) t.key(FcitxKey_Down);
+            t.key(FcitxKey_Return);   // not Alt+digit: an explicit pick teaches the core by itself
+            wanted = t.client.text;
         }
         check(wanted == "قديم" && first != wanted, "route a/c: the retyped word is on screen", wanted);
         check(top(dir, "9dim") == "قديم", "route c: 9dim learns the retyped word", top(dir, "9dim"));

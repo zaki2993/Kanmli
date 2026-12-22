@@ -82,7 +82,7 @@ int main(int argc, char **argv) {
         std::fputs(kUsage, stderr);
         return 2;
     }
-    if (cmd == "forget" && (args.size() < 2 || args.size() > 3)) {
+    if (cmd == "forget" && (args.size() < 2 || args.size() > 3 || args[1].empty())) {
         std::fputs(kUsage, stderr);
         return 2;
     }

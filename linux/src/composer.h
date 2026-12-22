@@ -113,7 +113,7 @@ private:
     void noteCommit(const CommitResult &r);
     // The word around the caret was edited with a letter: remember its new form (route b).
     void noteLetter(TextClient &client, const std::string &letter);
-    void noteHostEdit(TextClient &client);
+    void noteHostEdit(TextClient &client, bool backward);
     // The Arabic-or-Latin token around the caret: (the part before the caret, the part after).
     std::optional<std::pair<std::string, std::string>> tokenAround(TextClient &client) const;
     int chosenIndex() const;

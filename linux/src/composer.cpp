@@ -152,7 +152,6 @@ bool Composer::handleIdle(TextClient &client, const Key &key, int code) {
     // Shortcuts (Ctrl+A, Alt+Tab ...) belong to the app.
     if (mods.testAny(KeyStates{KeyState::Alt, KeyState::Ctrl, KeyState::Super})) {
         anchor_.reset();
-        erased_.reset();
         joinerAfter_ = false;
         return false;
     }
@@ -163,19 +162,17 @@ bool Composer::handleIdle(TextClient &client, const Key &key, int code) {
         }
         bool reopened = reopenAfterBackspace(client);
         if (!reopened) {
-            erased_.reset();
-            noteHostEdit(client);
+            noteHostEdit(client, true);
         }
         joinerAfter_ = false;
         return reopened;
     }
     anchor_.reset();
-    if (sym == FcitxKey_Delete) noteHostEdit(client);
+    if (sym == FcitxKey_Delete) noteHostEdit(client, false);
     const bool afterJoiner = joinerAfter_;
     joinerAfter_ = false;
     char32_t c = charOf(key, code);
     if (c == 0 || isControl(c) || sym == FcitxKey_space) {
-        erased_.reset();
         return false;
     }
     if (isWordStart(c)) {
@@ -188,7 +185,6 @@ bool Composer::handleIdle(TextClient &client, const Key &key, int code) {
             return true;
         }
     }
-    erased_.reset();
     // Not the start of a word. After an Arabic word, , ; ? are Arabic punctuation; all else is the app's.
     if (lastArabic_ && (c == ',' || c == ';' || c == '?')) {
         client.commit(utf8::UCS4ToUTF8(arabicPunct(c)));
@@ -211,7 +207,7 @@ bool Composer::handleComposing(TextClient &client, const Key &key, int code) {
     int digit = (code >= 10 && code <= 18) ? code - 10 : (sym >= FcitxKey_1 && sym <= FcitxKey_9 ? sym - FcitxKey_1 : -1);
     if (mods == KeyStates{KeyState::Alt} && digit >= 0) {
         int n = digit;
-        int first = selected_ / kPageSize * kPageSize;
+        int first = selected_ < static_cast<int>(list_.choices()) ? selected_ / kPageSize * kPageSize : 0;
         if (n < kPageSize && first + n < static_cast<int>(list_.choices())) {
             selected_ = first + n;
             commit(client, KANMLI_PICK);
@@ -275,7 +271,6 @@ bool Composer::handleComposing(TextClient &client, const Key &key, int code) {
         commit(client, KANMLI_ENTER);
         anchor_.reset();
         joinerAfter_ = false;
-        erased_.reset();
         return false;
     default:
         break;
@@ -405,9 +400,10 @@ std::optional<std::pair<std::string, std::string>> Composer::tokenAround(TextCli
 }
 
 // The app is about to delete next to the caret: an edited recent word there is no longer what was noted.
-void Composer::noteHostEdit(TextClient &client) {
+void Composer::noteHostEdit(TextClient &client, bool backward) {
     auto token = tokenAround(client);
-    if (!token) return;
+    // The character to delete must be inside the word (not the space after it).
+    if (!token || (backward ? token->first.empty() : token->second.empty())) return;
     std::string word = token->first + token->second;
     for (Written &w : history_) {
         if (w.editedAt && w.word == word) {
@@ -420,7 +416,14 @@ void Composer::noteHostEdit(TextClient &client) {
 void Composer::noteLetter(TextClient &client, const std::string &letter) {
     auto token = tokenAround(client);
     if (!token) return;
-    const std::string &left = token->first, &right = token->second;
+    std::string left = token->first, right = token->second;
+    // An app that shows the preedit inline may report it as part of the text: it is not the word's.
+    const std::string raw = list_.raw;
+    if (!raw.empty() && left.size() >= raw.size() && left.compare(left.size() - raw.size(), raw.size(), raw) == 0) {
+        left.erase(left.size() - raw.size());
+    } else if (!raw.empty() && right.compare(0, raw.size(), raw) == 0) {
+        right.erase(0, raw.size());
+    }
     if (left.empty() && right.empty()) return;
     std::string oldWord = left + right, newWord = left + letter + right;
     // Only Arabic letters in an Arabic word: a Latin letter inside it teaches nothing.
@@ -448,7 +451,10 @@ bool Composer::reopenAfterBackspace(TextClient &client) {
     std::optional<std::string> before = client.textBefore(n);
     if (!before || *before != a.word) return false;
     CandidateList l = core_.reopen(a.latin, a.rank);
-    if (l.empty()) return false;
+    if (l.empty()) {
+        core_.reset();
+        return false;
+    }
     if (!client.deleteBefore(n)) {
         core_.reset();
         return false;
@@ -546,7 +552,9 @@ void Composer::clear(TextClient &client) {
 // The user may have turned the page with the mouse: the selection moves to the first word of that page.
 void Composer::syncPage(TextClient &client) {
     int page = client.shownPage();
-    if (page >= 0 && page != selected_ / kPageSize && page * kPageSize < static_cast<int>(list_.choices())) {
+    // `selected_` past the choices (the raw Latin of a reopened word) is shown on the first page.
+    int current = selected_ < static_cast<int>(list_.choices()) ? selected_ / kPageSize : 0;
+    if (page >= 0 && page != current && page * kPageSize < static_cast<int>(list_.choices())) {
         selected_ = page * kPageSize;
     }
 }
@@ -555,7 +563,9 @@ void Composer::move(TextClient &client, int delta) {
     int n = static_cast<int>(list_.choices());
     if (n == 0) return;
     navigated_ = true;
-    if (delta == 1 || delta == -1) {
+    if (selected_ >= n) {   // the raw Latin of a reopened word is highlighted: leave it
+        selected_ = delta < 0 ? n - 1 : std::min(delta - 1, n - 1);
+    } else if (delta == 1 || delta == -1) {
         selected_ = (selected_ + delta + n) % n;   // wrap
     } else {
         selected_ = std::min(std::max(0, selected_ + delta), n - 1);
