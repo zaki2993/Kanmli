@@ -10,7 +10,7 @@ url='https://github.com/zaki2993/Kanmli'
 license=('Apache-2.0' 'CC-BY-NC-SA-4.0')
 depends=('fcitx5')
 # "cargo" comes from rust or from rustup. With rustup, core/rust-toolchain.toml picks the version.
-makedepends=('git' 'cmake' 'cargo')
+makedepends=('git' 'cmake' 'make' 'gcc' 'cargo')
 provides=("kanmli-fcitx5=$pkgver")
 conflicts=('kanmli-fcitx5')
 options=('!lto' '!debug')

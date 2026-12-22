@@ -224,17 +224,19 @@ An input method for [Fcitx5](https://fcitx-im.org) (tested on Arch/Omarchy with 
 uses the same Rust core and model as the Mac app. The code is in `linux/`.
 
 **Install.** The script needs `fcitx5`, `cmake`, `make`, a C++ compiler, `curl` and Rust. The package
-needs `base-devel`, `cmake`, `git` and Rust (`rust` or `rustup`); `makepkg -s` installs them.
+needs `base-devel` (install it first); `makepkg -s` then installs `cmake`, `git` and `cargo` (from `rust`
+or `rustup`).
 
 ```sh
 linux/scripts/install.sh --enable      # build, install with sudo, add Kanmli to Fcitx5, restart it
 # or, as an Arch package:
-cd linux/pkg && makepkg -si           # then restart Fcitx5 (fcitx5 -d -r)
+cd linux/pkg && makepkg -si           # then restart Fcitx5 (see below)
 ```
 
 The script puts the addon in `/usr/lib/fcitx5`, the model in `/usr/share/kanmli`, and `kanmli-ctl` in
 `/usr/bin`. With the package, add **Kanmli** yourself in `fcitx5-configtool`. Switch input methods with
-the key you set in Fcitx5 (often Ctrl+Space).
+the key you set in Fcitx5 (often Ctrl+Space). Restart Fcitx5 after a package install:
+`systemctl --user restart omarchy-fcitx5.service` on Omarchy, else `fcitx5 -d -r`.
 
 **Typing.** The keys are the ones in [Typing](#typing), with these changes: **Alt+1 … Alt+5** pick word
 1 … 5 of the page (not Option), and **Ctrl+Shift+D** switches between the last two dialects. Backspace

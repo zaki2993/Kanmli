@@ -3,8 +3,9 @@
 #
 #   linux/scripts/uninstall.sh              remove the files (sudo is asked for), restart Fcitx5
 #   linux/scripts/uninstall.sh --profile    also take Kanmli out of your Fcitx5 input methods
-#   linux/scripts/uninstall.sh --purge      also delete your learned words and settings (asks first)
-#   linux/scripts/uninstall.sh --no-restart do not restart Fcitx5
+#   linux/scripts/uninstall.sh --purge      also delete your learned words and settings (asks first;
+#                                           the Fcitx5 entry stays unless you add --profile)
+#   linux/scripts/uninstall.sh --no-restart remove the files only: Fcitx5 is not stopped or started
 #
 # Installed with the package? The files are left to pacman (sudo pacman -Rns kanmli-fcitx5-git),
 # but --profile and --purge still work.
@@ -95,6 +96,10 @@ remove_from_profile() {
     echo "no $profile"
     return
   fi
+  if ! tr -d '\r' < "$profile" | grep -q '^Name=kanmli$'; then
+    echo "Kanmli is not in $profile"
+    return
+  fi
   tmp="$(mktemp "$profile.new.XXXXXX")"
   tr -d '\r' < "$profile" | awk '
     function flush(   i) {
@@ -139,11 +144,15 @@ purge_data() {
     /*/kanmli) ;;
     *) echo "$DATA is not an absolute path that ends in /kanmli: not deleted"; return ;;
   esac
-  real="$(readlink -f -- "$DATA")"
+  real="$(readlink -m -- "$DATA")" || { echo "could not resolve $DATA: not deleted"; return; }
   case "$real" in
     /*/kanmli) ;;
     *) echo "$DATA leads to $real, which does not end in /kanmli: not deleted"; return ;;
   esac
+  if [ ! -e "$real" ] && [ ! -L "$DATA" ] && [ ! -e "$conf" ]; then
+    echo "no Kanmli data or settings to delete"
+    return
+  fi
   echo "this deletes your learned words (and the debug log) and settings:"
   echo "  $real"
   echo "  $conf"
@@ -151,6 +160,7 @@ purge_data() {
   read -r -p "type yes to delete them: " answer || answer=""
   if [ "$answer" = yes ]; then
     rm -rf -- "$real"
+    if [ -L "$DATA" ]; then rm -f -- "$DATA"; fi
     rm -f -- "$conf"
     echo "deleted"
     REMOVED=1
@@ -197,31 +207,28 @@ remove_files() {
 }
 
 if [ -n "${DESTDIR:-}" ]; then
+  if [ "$PROFILE" = 1 ] || [ "$PURGE" = 1 ]; then
+    echo "--profile and --purge do not work with DESTDIR"
+    exit 2
+  fi
   remove_files
   echo "== removed from $DESTDIR; your profile, data and Fcitx5 are not touched"
   exit 0
 fi
 
-if [ "$PROFILE" = 1 ] || [ "$PURGE" = 1 ]; then
+if [ "$RESTART" = 1 ]; then
   # Fcitx5 stops first, so that it never runs with its addon gone and never rewrites the profile.
   echo "== stop Fcitx5"
   stop_fcitx5 || { start_fcitx5; exit 1; }
   trap start_fcitx5 EXIT
-  remove_files
-  if [ "$PROFILE" = 1 ]; then remove_from_profile; fi
-  if [ "$PURGE" = 1 ]; then purge_data; fi
 else
-  remove_files
-  if [ "$OWNED" = 1 ]; then
-    echo "== nothing removed: pacman owns the files"
-    exit 1
-  fi
-  echo "== restart Fcitx5"
-  if service_active || fcitx5_running; then
-    stop_fcitx5 || exit 1
-    start_fcitx5
-  else
-    echo "Fcitx5 is not running: not started"
-  fi
+  echo "Fcitx5 is left as it is: restart it yourself"
+fi
+remove_files
+if [ "$PROFILE" = 1 ]; then remove_from_profile; fi
+if [ "$PURGE" = 1 ]; then purge_data; fi
+if [ "$OWNED" = 1 ] && [ "$REMOVED" = 0 ]; then
+  echo "== nothing removed: pacman owns the files"
+  exit 1
 fi
 if [ "$REMOVED" = 1 ]; then echo "== Kanmli removed."; else echo "== done: nothing was removed."; fi
