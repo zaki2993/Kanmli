@@ -23,6 +23,10 @@ for arg in "$@"; do
     *) echo "unknown option: $arg"; exit 2 ;;
   esac
 done
+if [ "$(id -u)" = 0 ] && [ -z "${DESTDIR:-}" ]; then
+  echo "run this without sudo: it asks for sudo itself, and your profile and data are your own"
+  exit 2
+fi
 if [ "$RESTART" = 0 ] && { [ "$PROFILE" = 1 ] || [ "$PURGE" = 1 ]; }; then
   echo "--profile and --purge need Fcitx5 to stop: run without --no-restart"
   exit 2
@@ -37,48 +41,12 @@ FILES=(
   "$PREFIX/share/kanmli/default-words.tsv"
 )
 DATA="${KANMLI_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/kanmli}"
+while [ "${#DATA}" -gt 1 ] && [ "${DATA%/}" != "$DATA" ]; do DATA="${DATA%/}"; done
 CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
 UID_NOW="$(id -u)"
-
-echo "== remove files"
-EXISTING=()
-for f in "${FILES[@]}"; do
-  if [ -e "${DESTDIR:-}$f" ] || [ -L "${DESTDIR:-}$f" ]; then EXISTING+=("${DESTDIR:-}$f"); fi
-done
-
-# Files that a package owns are left to pacman.
+REMOVED=0
 OWNED=0
-if [ -z "${DESTDIR:-}" ] && command -v pacman >/dev/null 2>&1; then
-  for f in "${EXISTING[@]}"; do
-    if pacman -Qo "$f" >/dev/null 2>&1; then OWNED=1; fi
-  done
-fi
 
-if [ "$OWNED" = 1 ]; then
-  echo "pacman owns these files: left in place. Run: sudo pacman -Rns kanmli-fcitx5-git"
-elif [ "${#EXISTING[@]}" = 0 ]; then
-  echo "no Kanmli files under ${DESTDIR:-}$PREFIX"
-else
-  printf 'remove %s\n' "${EXISTING[@]}"
-  need_sudo=0
-  if [ -z "${DESTDIR:-}" ]; then
-    for f in "${EXISTING[@]}"; do
-      if [ ! -w "$(dirname "$f")" ]; then need_sudo=1; fi
-    done
-  fi
-  if [ "$need_sudo" = 1 ]; then
-    sudo rm -f -- "${EXISTING[@]}"
-    sudo rmdir --ignore-fail-on-non-empty "$PREFIX/share/kanmli" 2>/dev/null || true
-  else
-    rm -f -- "${EXISTING[@]}"
-    rmdir --ignore-fail-on-non-empty "${DESTDIR:-}$PREFIX/share/kanmli" 2>/dev/null || true
-  fi
-fi
-
-if [ -n "${DESTDIR:-}" ]; then
-  echo "== removed from $DESTDIR; your profile, data and Fcitx5 are not touched"
-  exit 0
-fi
 
 fcitx5_running() {
   pgrep -u "$UID_NOW" -x fcitx5 >/dev/null 2>&1
@@ -153,45 +121,101 @@ remove_from_profile() {
     { body[++n] = $0; if ($0 ~ /^Name=/) name = substr($0, 6) }
     END { flush() }
   ' > "$tmp" || { rm -f "$tmp"; echo "could not rewrite $profile: it is unchanged"; return 1; }
-  if cmp -s "$tmp" "$profile"; then
+  if cmp -s "$tmp" <(tr -d '\r' < "$profile"); then
     rm -f "$tmp"
     echo "Kanmli is not in $profile"
     return
   fi
-  cp "$profile" "$profile.before-uninstall"
+  cp -p "$profile" "$profile.before-uninstall"
+  chmod --reference="$profile" "$tmp"
   mv "$tmp" "$profile"
+  REMOVED=1
   echo "Kanmli removed from $profile (the old one is $profile.before-uninstall)"
 }
 
 purge_data() {
-  local conf="$CONFIG_HOME/fcitx5/conf/kanmli.conf" log
+  local conf="$CONFIG_HOME/fcitx5/conf/kanmli.conf" real
   case "$DATA" in
     /*/kanmli) ;;
     *) echo "$DATA is not an absolute path that ends in /kanmli: not deleted"; return ;;
   esac
-  log="$(dirname "$DATA")/kanmli.log"
-  echo "this deletes your learned words and settings:"
-  echo "  $DATA"
+  real="$(readlink -f -- "$DATA")"
+  case "$real" in
+    /*/kanmli) ;;
+    *) echo "$DATA leads to $real, which does not end in /kanmli: not deleted"; return ;;
+  esac
+  echo "this deletes your learned words (and the debug log) and settings:"
+  echo "  $real"
   echo "  $conf"
-  echo "  $log"
   if [ ! -t 0 ]; then echo "no terminal to ask: not deleted"; return; fi
   read -r -p "type yes to delete them: " answer || answer=""
   if [ "$answer" = yes ]; then
-    rm -rf -- "$DATA"
-    rm -f -- "$conf" "$log"
+    rm -rf -- "$real"
+    rm -f -- "$conf"
     echo "deleted"
+    REMOVED=1
   else
     echo "kept"
   fi
 }
 
+remove_files() {
+  echo "== remove files"
+  EXISTING=()
+  for f in "${FILES[@]}"; do
+    if [ -e "${DESTDIR:-}$f" ] || [ -L "${DESTDIR:-}$f" ]; then EXISTING+=("${DESTDIR:-}$f"); fi
+  done
+
+  # Files that a package owns are left to pacman.
+  if [ -z "${DESTDIR:-}" ] && command -v pacman >/dev/null 2>&1; then
+    for f in "${EXISTING[@]}"; do
+      if pacman -Qo "$f" >/dev/null 2>&1; then OWNED=1; fi
+    done
+  fi
+
+  if [ "$OWNED" = 1 ]; then
+    echo "pacman owns these files: left in place. Run: sudo pacman -Rns kanmli-fcitx5-git"
+  elif [ "${#EXISTING[@]}" = 0 ]; then
+    echo "no Kanmli files under ${DESTDIR:-}$PREFIX"
+  else
+    printf 'remove %s\n' "${EXISTING[@]}"
+    REMOVED=1
+    need_sudo=0
+    if [ -z "${DESTDIR:-}" ]; then
+      for f in "${EXISTING[@]}"; do
+        if [ ! -w "$(dirname "$f")" ]; then need_sudo=1; fi
+      done
+    fi
+    if [ "$need_sudo" = 1 ]; then
+      sudo rm -f -- "${EXISTING[@]}"
+      sudo rmdir --ignore-fail-on-non-empty "$PREFIX/share/kanmli" 2>/dev/null || true
+    else
+      rm -f -- "${EXISTING[@]}"
+      rmdir --ignore-fail-on-non-empty "${DESTDIR:-}$PREFIX/share/kanmli" 2>/dev/null || true
+    fi
+  fi
+}
+
+if [ -n "${DESTDIR:-}" ]; then
+  remove_files
+  echo "== removed from $DESTDIR; your profile, data and Fcitx5 are not touched"
+  exit 0
+fi
+
 if [ "$PROFILE" = 1 ] || [ "$PURGE" = 1 ]; then
+  # Fcitx5 stops first, so that it never runs with its addon gone and never rewrites the profile.
   echo "== stop Fcitx5"
   stop_fcitx5 || { start_fcitx5; exit 1; }
   trap start_fcitx5 EXIT
+  remove_files
   if [ "$PROFILE" = 1 ]; then remove_from_profile; fi
   if [ "$PURGE" = 1 ]; then purge_data; fi
-elif [ "$RESTART" = 1 ]; then
+else
+  remove_files
+  if [ "$OWNED" = 1 ]; then
+    echo "== nothing removed: pacman owns the files"
+    exit 1
+  fi
   echo "== restart Fcitx5"
   if service_active || fcitx5_running; then
     stop_fcitx5 || exit 1
@@ -200,4 +224,4 @@ elif [ "$RESTART" = 1 ]; then
     echo "Fcitx5 is not running: not started"
   fi
 fi
-echo "== Kanmli removed."
+if [ "$REMOVED" = 1 ]; then echo "== Kanmli removed."; else echo "== done: nothing was removed."; fi

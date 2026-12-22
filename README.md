@@ -223,12 +223,13 @@ spelling only: it is not found behind a prefix typed in the same word (`w`, `b`,
 An input method for [Fcitx5](https://fcitx-im.org) (tested on Arch/Omarchy with Hyprland on Wayland). It
 uses the same Rust core and model as the Mac app. The code is in `linux/`.
 
-**Install.** Needs `fcitx5`, `cmake`, a C++ compiler, `curl` and Rust.
+**Install.** The script needs `fcitx5`, `cmake`, `make`, a C++ compiler, `curl` and Rust. The package
+needs `base-devel`, `cmake`, `git` and Rust (`rust` or `rustup`); `makepkg -s` installs them.
 
 ```sh
 linux/scripts/install.sh --enable      # build, install with sudo, add Kanmli to Fcitx5, restart it
 # or, as an Arch package:
-cd linux/pkg && makepkg -si           # then restart Fcitx5 (fcitx5 -r)
+cd linux/pkg && makepkg -si           # then restart Fcitx5 (fcitx5 -d -r)
 ```
 
 The script puts the addon in `/usr/lib/fcitx5`, the model in `/usr/share/kanmli`, and `kanmli-ctl` in
@@ -236,15 +237,15 @@ The script puts the addon in `/usr/lib/fcitx5`, the model in `/usr/share/kanmli`
 the key you set in Fcitx5 (often Ctrl+Space).
 
 **Typing.** The keys are the ones in [Typing](#typing), with these changes: **Alt+1 … Alt+5** pick word
-1 … 5 of the page (not Option), **Ctrl+Shift+D** switches between the last two dialects, and Backspace
-twice brings a word back, and letter mode edits a word in place, **only in apps that give Fcitx5 the
+1 … 5 of the page (not Option), and **Ctrl+Shift+D** switches between the last two dialects. Backspace
+twice (bring a word back) and letter mode (edit a word in place) work **only in apps that give Fcitx5 the
 text around the cursor** (most GTK and Qt apps; some terminals and Electron apps do not). Where they
 do not, the rest works without it.
 AZERTY: the number row types `2 3 5 6 7 8 9` without Shift, like the Mac app.
 
 **Settings.** `fcitx5-configtool` → Input Method → Kanmli → configure: **Dialect**, **Learn the words
 you choose**, **AZERTY keyboards: the number row types digits**, and the debug switch (writes the kind of each key, never the letters, to
-`~/.local/share/kanmli.log`). Your learned words are in `~/.local/share/kanmli`.
+`~/.local/share/kanmli/kanmli.log`). Your learned words are in `~/.local/share/kanmli`.
 
 **`kanmli-ctl`** looks after that data:
 
@@ -261,7 +262,7 @@ The commands that change data refuse to run while Fcitx5 runs; stop it first, or
 **Remove.** (If `install.sh` put the files there first, run the uninstall before `makepkg -si`.)
 
 ```sh
-linux/scripts/uninstall.sh --profile   # files and the Fcitx5 entry; --purge also deletes your data
+linux/scripts/uninstall.sh --profile   # files (script installs) and the Fcitx5 entry; --purge also deletes your data
 sudo pacman -Rns kanmli-fcitx5-git     # if you installed the package; then run the line above
                                        # with --profile to take Kanmli out of Fcitx5
 ```
