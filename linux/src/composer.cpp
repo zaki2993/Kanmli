@@ -269,16 +269,17 @@ void Composer::switchDialect(TextClient &client) {
     }
 }
 
-void Composer::configure(const Settings &settings) {
+bool Composer::configure(const Settings &settings) {
     bool dialectChanged = settings.dialect != settings_.dialect;
     settings_ = settings;
-    core_.setDialect(static_cast<unsigned>(settings_.dialect));
     core_.setLearning(settings_.learning);
-    // A word that is open is ranked again only for another dialect: the highlighted choice stays otherwise.
-    if (composing() && dialectChanged) {
-        list_ = core_.current();
-        selected_ = 0;
-    }
+    if (!dialectChanged) return false;
+    // The core forgets what Automatic has learned when the dialect is set: only for a real change.
+    core_.setDialect(static_cast<unsigned>(settings_.dialect));
+    if (!composing()) return false;
+    list_ = core_.current();
+    selected_ = 0;
+    return true;
 }
 
 }  // namespace kanmli

@@ -318,6 +318,17 @@ void run(Instance &inst) {
     learnOn.setValueByPath("AutoLearn", "True");
     instance->addonManager().addon("kanmli")->setConfig(learnOn);
 
+    // A toast that names the old dialect goes away when the settings page changes the dialect.
+    CHECK(press(Key(FcitxKey_d, KeyState::Ctrl_Shift)));
+    CHECK(!ic->inputPanel().auxUp().empty());
+    RawConfig toEgypt;
+    toEgypt.setValueByPath("Dialect", "Egyptian");
+    instance->addonManager().addon("kanmli")->setConfig(toEgypt);
+    CHECK(ic->inputPanel().auxUp().empty());
+    RawConfig toDarija;
+    toDarija.setValueByPath("Dialect", "Darija");
+    instance->addonManager().addon("kanmli")->setConfig(toDarija);
+
     // The toast belongs to its window: another input method, or a word in another window, clears it.
     CHECK(press(Key(FcitxKey_d, KeyState::Ctrl_Shift)));
     CHECK(!ic->inputPanel().auxUp().empty());

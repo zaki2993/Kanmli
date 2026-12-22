@@ -306,8 +306,24 @@ int main() {
         t3.type("ila");
         Settings changed = t3.composer->settings();
         changed.dialect = Dialect::Standard;
-        t3.composer->configure(changed);
+        check(t3.composer->configure(changed), "a new dialect asks for a redraw");
         check(t3.list().dialect == "MSA" && t3.list().raw == "ila", "a new dialect from the config ranks the open word again");
+
+        // Another option (not the dialect) leaves Automatic with what it has learned, and the word as it is.
+        Settings automatic;
+        automatic.dialect = Dialect::Automatic;
+        Typist t4(automatic);
+        t4.type("wach 3ndek lwa9t daba ");
+        t4.type("wach");
+        std::string adapted = t4.list().dialect, word = t4.choice(0);
+        Settings learningOff = t4.composer->settings();
+        learningOff.learning = false;
+        check(!t4.composer->configure(learningOff), "an option other than the dialect asks for no redraw");
+        check(t4.list().dialect == adapted && t4.core->current().dialect == adapted,
+              "Automatic keeps its guess when another option changes", t4.core->current().dialect);
+        size_t before = t4.client.text.size();
+        t4.key(FcitxKey_space);
+        check(t4.client.text.substr(before) == word + " ", "the highlighted word is committed after an option change", t4.client.text);
     }
 
     {   // other keys while typing

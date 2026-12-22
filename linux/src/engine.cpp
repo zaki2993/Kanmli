@@ -90,14 +90,15 @@ void KanmliEngine::setConfig(const RawConfig &config) {
 }
 
 void KanmliEngine::applyConfig() {
-    bool wasComposing = composer_->composing();
-    composer_->configure(settingsOf(config_));
-    // A word that is open is shown again, or its window is cleared if nothing is left of it.
-    if (wasComposing) {
-        if (InputContext *ic = shown_.get()) {
-            FcitxClient client(*this, ic);
-            composer_->redraw(client);
-        }
+    bool ranked = composer_->configure(settingsOf(config_));
+    InputContext *ic = shown_.get();
+    if (!ic) return;
+    if (ranked) {
+        FcitxClient client(*this, ic);
+        composer_->redraw(client);
+    } else if (!composer_->composing()) {
+        // A toast names the old dialect.
+        hide(ic);
     }
 }
 

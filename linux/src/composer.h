@@ -61,8 +61,9 @@ public:
 
     // Choose a dialect; the one it replaces becomes the other end of Ctrl+Shift+D.
     void setDialect(Dialect d);
-    // Take all settings (from the config file). The open word is ranked again.
-    void configure(const Settings &settings);
+    // Take all settings (from the config file). A word that is open is ranked again when the dialect
+    // changed; returns true then (the window must be drawn again).
+    bool configure(const Settings &settings);
     // Called after a dialect change by the user.
     void onSettingsChanged(std::function<void(const Settings &)> f) { changed_ = std::move(f); }
 
