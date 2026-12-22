@@ -2,6 +2,7 @@
 // US QWERTY only). Needs the model: $KANMLI_DATA/type3arabi.dat.
 #include <cstdio>
 #include <cstdlib>
+#include <unistd.h>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -71,10 +72,21 @@ std::string dataDir() {
     return d ? d : "";
 }
 
+// Folders for one run; all are removed when the test ends.
+std::filesystem::path scratchRoot() {
+    static const std::filesystem::path root = [] {
+        auto p = std::filesystem::temp_directory_path() / ("kanmli-composer-test-" + std::to_string(getpid()));
+        std::filesystem::remove_all(p);
+        std::filesystem::create_directories(p);
+        std::atexit([] { std::filesystem::remove_all(std::filesystem::temp_directory_path() / ("kanmli-composer-test-" + std::to_string(getpid()))); });
+        return p;
+    }();
+    return root;
+}
+
 std::filesystem::path scratch() {
     static int n = 0;
-    auto p = std::filesystem::temp_directory_path() / ("kanmli-composer-test-" + std::to_string(getpid()) + "-" + std::to_string(n++));
-    std::filesystem::remove_all(p);
+    auto p = scratchRoot() / std::to_string(n++);
     std::filesystem::create_directories(p);
     return p;
 }

@@ -4,10 +4,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <memory>
 #include <fstream>
 #include <sstream>
 #include <string>
 #include <fcitx-config/iniparser.h>
+#include <fcitx-utils/event.h>
 #include <fcitx-utils/eventdispatcher.h>
 #include <fcitx-utils/key.h>
 #include <fcitx-utils/keysym.h>
@@ -33,6 +35,9 @@ using namespace fcitx;
     } while (0)
 
 namespace {
+
+// The timers of the last checks: a timer stops when its handle is dropped.
+std::unique_ptr<EventSourceTime> firstTimer, secondTimer;
 
 AddonInstance *frontend;
 ICUUID uuid;
@@ -278,6 +283,82 @@ void run(Instance &inst) {
     CHECK(!frontend->call<ITestFrontend::sendKeyEvent>(uuid2, Key(FcitxKey_comma), false));   // not Arabic: a new window
     frontend->call<ITestFrontend::sendKeyEvent>(uuid2, Key(FcitxKey_comma), true);
     frontend->call<ITestFrontend::destroyInputContext>(uuid2);
+
+    // A settings page that sends only one option must not reset the others.
+    RawConfig egypt;
+    egypt.setValueByPath("Dialect", "Egyptian");
+    egypt.setValueByPath("AutoLearn", "False");
+    instance->addonManager().addon("kanmli")->setConfig(egypt);
+    RawConfig onlyDebug;
+    onlyDebug.setValueByPath("Debug", "False");
+    instance->addonManager().addon("kanmli")->setConfig(onlyDebug);
+    RawConfig kept;
+    instance->addonManager().addon("kanmli")->getConfig()->save(kept);
+    std::ostringstream keptText;
+    writeAsIni(kept, keptText);
+    CHECK(keptText.str().find("Dialect=Egyptian") != std::string::npos);
+    CHECK(keptText.str().find("PreviousDialect=Darija") != std::string::npos);
+    CHECK(keptText.str().find("AutoLearn=False") != std::string::npos);
+    RawConfig reset;
+    reset.setValueByPath("Dialect", "Darija");
+    reset.setValueByPath("AutoLearn", "True");
+    instance->addonManager().addon("kanmli")->setConfig(reset);
+
+    // A changed option other than the dialect keeps the highlighted choice of an open word.
+    ic->focusIn();
+    type("salam");
+    press(Key(FcitxKey_Down));
+    std::string highlighted = candidate(1);
+    RawConfig learnOff;
+    learnOff.setValueByPath("AutoLearn", "False");
+    instance->addonManager().addon("kanmli")->setConfig(learnOff);
+    frontend->call<ITestFrontend::pushCommitExpectation>(highlighted + " ");
+    press(Key(FcitxKey_space));
+    RawConfig learnOn;
+    learnOn.setValueByPath("AutoLearn", "True");
+    instance->addonManager().addon("kanmli")->setConfig(learnOn);
+
+    // The toast belongs to its window: another input method, or a word in another window, clears it.
+    CHECK(press(Key(FcitxKey_d, KeyState::Ctrl_Shift)));
+    CHECK(!ic->inputPanel().auxUp().empty());
+    instance->setCurrentInputMethod(ic, "testim", false);
+    CHECK(ic->inputPanel().auxUp().empty());
+    instance->setCurrentInputMethod(ic, "kanmli", false);
+    CHECK(press(Key(FcitxKey_d, KeyState::Ctrl_Shift)));
+    CHECK(!ic->inputPanel().auxUp().empty());
+    ICUUID uuid3 = frontend->call<ITestFrontend::createInputContext>("testapp3");
+    InputContext *ic3 = instance->inputContextManager().findByUUID(uuid3);
+    CHECK(ic3);
+    ic3->setCapabilityFlags(CapabilityFlag::Preedit);
+    ic3->focusIn();   // (the first window is not told: a window that is not focused out, as in some apps)
+    for (char c : std::string("slm")) {
+        Key key(Key::keySymFromUnicode(static_cast<unsigned char>(c)));
+        frontend->call<ITestFrontend::sendKeyEvent>(uuid3, key, false);
+        frontend->call<ITestFrontend::sendKeyEvent>(uuid3, key, true);
+    }
+    CHECK(ic->inputPanel().auxUp().empty());
+    CHECK(!ic3->inputPanel().clientPreedit().toString().empty());
+    // After the time of a toast: the word in the other window stays, and a toast alone goes away.
+    firstTimer = instance->eventLoop().addTimeEvent(
+        CLOCK_MONOTONIC, fcitx::now(CLOCK_MONOTONIC) + 2000000, 0, [uuid3](EventSourceTime *, uint64_t) {
+            InputContext *other = instance->inputContextManager().findByUUID(uuid3);
+            CHECK(other && !other->inputPanel().clientPreedit().toString().empty());
+            frontend->call<ITestFrontend::pushCommitExpectation>("slm");
+            frontend->call<ITestFrontend::sendKeyEvent>(uuid3, Key(FcitxKey_Escape), false);
+            frontend->call<ITestFrontend::sendKeyEvent>(uuid3, Key(FcitxKey_Escape), true);
+            CHECK(other->inputPanel().clientPreedit().toString().empty());
+            frontend->call<ITestFrontend::sendKeyEvent>(uuid3, Key(FcitxKey_d, KeyState::Ctrl_Shift), false);
+            frontend->call<ITestFrontend::sendKeyEvent>(uuid3, Key(FcitxKey_d, KeyState::Ctrl_Shift), true);
+            CHECK(!other->inputPanel().auxUp().empty());
+            secondTimer = instance->eventLoop().addTimeEvent(
+                CLOCK_MONOTONIC, fcitx::now(CLOCK_MONOTONIC) + 2000000, 0, [uuid3](EventSourceTime *, uint64_t) {
+                    InputContext *last = instance->inputContextManager().findByUUID(uuid3);
+                    CHECK(last && last->inputPanel().auxUp().empty());
+                    instance->exit();
+                    return false;
+                });
+            return false;
+        });
 }
 
 }  // namespace
@@ -309,8 +390,8 @@ int main() {
         group.inputMethodList().emplace_back("testim");
         group.setDefaultInputMethod("kanmli");
         instance.inputMethodManager().setGroup(group);
+        // The last checks wait for the toast timer; they end the test.
         run(instance);
-        instance.exit();
     });
     instance.exec();
     std::puts("addon_test: ok");

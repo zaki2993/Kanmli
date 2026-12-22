@@ -6,6 +6,7 @@
 #include <fcitx-config/enum.h>
 #include <fcitx-utils/event.h>
 #include <fcitx-utils/i18n.h>
+#include <fcitx-utils/trackableobject.h>
 #include <fcitx/addonfactory.h>
 #include <fcitx/addonmanager.h>
 #include <fcitx/inputmethodengine.h>
@@ -53,6 +54,10 @@ private:
     void render(fcitx::InputContext *ic, const CandidateList &list, int selected, const std::string &footer);
     void hide(fcitx::InputContext *ic);
     void toast(fcitx::InputContext *ic, const std::string &text);
+    // Clear whatever the engine drew, in whichever context it is.
+    void hideShown();
+    // The window of `ic` is now ours: clear the one of another context and stop the toast timer.
+    void claim(fcitx::InputContext *ic);
     void applyConfig();
     void saveConfig();
     void log(const std::string &line);
@@ -62,6 +67,8 @@ private:
     KanmliConfig config_;
     std::unique_ptr<Core> core_;
     std::unique_ptr<Composer> composer_;
+    // The one context where the engine has a window now (a word or a toast).
+    fcitx::TrackableObjectReference<fcitx::InputContext> shown_;
     std::unique_ptr<fcitx::EventSourceTime> toastTimer_;
 };
 

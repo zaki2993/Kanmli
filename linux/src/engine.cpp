@@ -81,6 +81,7 @@ void KanmliEngine::reloadConfig() {
 
 void KanmliEngine::setConfig(const RawConfig &config) {
     Dialect before = *config_.dialect;
+    // true = keep the options that are not in `config` (the Fcitx5 header says the opposite; checked).
     config_.load(config, true);
     // The dialect chosen in the settings becomes the other end of Ctrl+Shift+D.
     if (*config_.dialect != before) config_.previousDialect.setValue(before);
@@ -89,13 +90,14 @@ void KanmliEngine::setConfig(const RawConfig &config) {
 }
 
 void KanmliEngine::applyConfig() {
-    void *shown = composer_->context();
+    bool wasComposing = composer_->composing();
     composer_->configure(settingsOf(config_));
-    // A word that is open is ranked again: show it.
-    if (shown && composer_->composing()) {
-        auto *ic = static_cast<InputContext *>(shown);
-        FcitxClient client(*this, ic);
-        composer_->redraw(client);
+    // A word that is open is shown again, or its window is cleared if nothing is left of it.
+    if (wasComposing) {
+        if (InputContext *ic = shown_.get()) {
+            FcitxClient client(*this, ic);
+            composer_->redraw(client);
+        }
     }
 }
 
@@ -106,12 +108,15 @@ void KanmliEngine::log(const std::string &line) {
     std::ofstream out(file, std::ios::app);
     std::time_t now = std::time(nullptr);
     char stamp[32];
-    std::strftime(stamp, sizeof stamp, "%F %T", std::localtime(&now));
+    std::tm local{};
+    localtime_r(&now, &local);
+    std::strftime(stamp, sizeof stamp, "%F %T", &local);
     out << stamp << " " << line << "\n";
 }
 
 void KanmliEngine::activate(const InputMethodEntry &, InputContextEvent &) {
-    if (void *old = composer_->forget()) hide(static_cast<InputContext *>(old));
+    composer_->forget();
+    hideShown();
 }
 
 void KanmliEngine::deactivate(const InputMethodEntry &, InputContextEvent &event) {
@@ -122,13 +127,14 @@ void KanmliEngine::deactivate(const InputMethodEntry &, InputContextEvent &event
     // On focus-out Fcitx5 (or the app) has already committed the Latin text as typed, as it does for
     // all input methods that use a preedit. Committing the Arabic word too would add it after the
     // Latin text, so the word is dropped.
-    if (composer_->forget() == ic) hide(ic);
+    void *old = composer_->forget();
+    if (old || shown_.get() == ic) hideShown();
 }
 
-void KanmliEngine::reset(const InputMethodEntry &, InputContextEvent &) {
+void KanmliEngine::reset(const InputMethodEntry &, InputContextEvent &event) {
     // The app moved the caret or cleared the field: the word is not wanted there.
     // Also when idle: the Arabic-punctuation state and the core context belong to the old caret place.
-    if (void *old = composer_->forget()) hide(static_cast<InputContext *>(old));
+    if (composer_->forget() || shown_.get() == event.inputContext()) hideShown();
 }
 
 void KanmliEngine::keyEvent(const InputMethodEntry &, KeyEvent &event) {
@@ -136,13 +142,15 @@ void KanmliEngine::keyEvent(const InputMethodEntry &, KeyEvent &event) {
     InputContext *ic = event.inputContext();
     // A word started in another context is not this one's.
     if (composer_->composing() && composer_->context() != ic) {
-        if (void *old = composer_->forget()) hide(static_cast<InputContext *>(old));
+        composer_->forget();
+        hideShown();
     }
     FcitxClient client(*this, ic);
     bool used = composer_->key(client, event.key());
     if (config_.debug.value()) {
         // The kind of key only: never the letters typed.
-        bool printable = Key::keySymToUnicode(event.key().sym()) != 0;
+        char32_t c = Key::keySymToUnicode(event.key().sym());
+        bool printable = c > 0x20 && c != 0x7f;
         log(std::string(printable ? "char" : event.key().toString()) + (used ? " used" : " passed") +
             (composer_->composing() ? " composing" : " idle"));
     }
@@ -155,6 +163,7 @@ void KanmliEngine::pick(InputContext *ic, int index) {
 }
 
 void KanmliEngine::render(InputContext *ic, const CandidateList &list, int selected, const std::string &footer) {
+    claim(ic);
     InputPanel &panel = ic->inputPanel();
     panel.reset();
     Text preedit(list.raw, TextFormatFlag::Underline);
@@ -183,22 +192,44 @@ void KanmliEngine::render(InputContext *ic, const CandidateList &list, int selec
 }
 
 void KanmliEngine::hide(InputContext *ic) {
+    if (shown_.get() == ic) {
+        toastTimer_.reset();
+        shown_ = {};
+    }
     ic->inputPanel().reset();
     ic->updatePreedit();
     ic->updateUserInterface(UserInterfaceComponent::InputPanel);
 }
 
+void KanmliEngine::hideShown() {
+    if (InputContext *ic = shown_.get()) {
+        hide(ic);
+    } else {
+        toastTimer_.reset();
+    }
+}
+
+void KanmliEngine::claim(InputContext *ic) {
+    InputContext *old = shown_.get();
+    if (old && old != ic) hide(old);
+    toastTimer_.reset();
+    shown_ = ic->watch();
+}
+
 void KanmliEngine::toast(InputContext *ic, const std::string &text) {
+    claim(ic);
     InputPanel &panel = ic->inputPanel();
     panel.reset();
     panel.setAuxUp(Text(text));
     ic->updateUserInterface(UserInterfaceComponent::InputPanel);
+    // Anything else that draws, or hides, cancels this timer (claim, hide), so it only clears its own toast.
     toastTimer_ = instance_->eventLoop().addTimeEvent(
-        CLOCK_MONOTONIC, now(CLOCK_MONOTONIC) + kToastMicroseconds, 0,
-        [this, ref = ic->watch()](EventSourceTime *, uint64_t) {
-            // A word typed meanwhile owns the window.
-            if (InputContext *target = ref.get(); target && !composer_->composing()) hide(target);
-            return true;
+        CLOCK_MONOTONIC, now(CLOCK_MONOTONIC) + kToastMicroseconds, 0, [this](EventSourceTime *, uint64_t) {
+            // Not hideShown(): that would destroy this timer while it runs.
+            InputContext *target = shown_.get();
+            shown_ = {};
+            if (target) hide(target);
+            return false;
         });
 }
 

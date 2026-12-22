@@ -270,10 +270,12 @@ void Composer::switchDialect(TextClient &client) {
 }
 
 void Composer::configure(const Settings &settings) {
+    bool dialectChanged = settings.dialect != settings_.dialect;
     settings_ = settings;
     core_.setDialect(static_cast<unsigned>(settings_.dialect));
     core_.setLearning(settings_.learning);
-    if (composing()) {
+    // A word that is open is ranked again only for another dialect: the highlighted choice stays otherwise.
+    if (composing() && dialectChanged) {
         list_ = core_.current();
         selected_ = 0;
     }
