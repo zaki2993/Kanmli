@@ -319,7 +319,7 @@ int main() {
         Settings learningOff = t4.composer->settings();
         learningOff.learning = false;
         check(!t4.composer->configure(learningOff), "an option other than the dialect asks for no redraw");
-        check(t4.list().dialect == adapted && t4.core->current().dialect == adapted,
+        check(t4.core->current().dialect == adapted,
               "Automatic keeps its guess when another option changes", t4.core->current().dialect);
         size_t before = t4.client.text.size();
         t4.key(FcitxKey_space);

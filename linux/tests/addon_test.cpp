@@ -267,7 +267,7 @@ void run(Instance &inst) {
     logged << logFile.rdbuf();
     CHECK(logged.str().find("char used composing") != std::string::npos);
     CHECK(logged.str().find("Down used composing") != std::string::npos);
-    CHECK(logged.str().find(" q ") == std::string::npos);
+    CHECK(logged.str().find('q') == std::string::npos);
 
     // Focus moves to another window while a word is open: Fcitx5 commits the Latin text as typed
     // (once; the addon adds nothing), and the second window starts clean.
@@ -321,8 +321,13 @@ void run(Instance &inst) {
     // A toast that names the old dialect goes away when the settings page changes the dialect.
     CHECK(press(Key(FcitxKey_d, KeyState::Ctrl_Shift)));
     CHECK(!ic->inputPanel().auxUp().empty());
+    // Another option does not touch the toast; a new dialect clears it.
+    RawConfig sameDialect;
+    sameDialect.setValueByPath("Debug", "False");
+    instance->addonManager().addon("kanmli")->setConfig(sameDialect);
+    CHECK(!ic->inputPanel().auxUp().empty());
     RawConfig toEgypt;
-    toEgypt.setValueByPath("Dialect", "Egyptian");
+    toEgypt.setValueByPath("Dialect", "Levantine");
     instance->addonManager().addon("kanmli")->setConfig(toEgypt);
     CHECK(ic->inputPanel().auxUp().empty());
     RawConfig toDarija;

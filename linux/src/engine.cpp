@@ -75,7 +75,10 @@ KanmliEngine::KanmliEngine(Instance *instance, const Paths &paths)
 KanmliEngine::~KanmliEngine() = default;
 
 void KanmliEngine::reloadConfig() {
+    Dialect before = *config_.dialect;
     readAsIni(config_, kConfigFile);
+    // A dialect typed into the file by hand is like one chosen in the settings.
+    if (*config_.dialect != before) config_.previousDialect.setValue(before);
     applyConfig();
 }
 
@@ -90,13 +93,14 @@ void KanmliEngine::setConfig(const RawConfig &config) {
 }
 
 void KanmliEngine::applyConfig() {
+    Dialect before = composer_->settings().dialect;
     bool ranked = composer_->configure(settingsOf(config_));
     InputContext *ic = shown_.get();
     if (!ic) return;
     if (ranked) {
         FcitxClient client(*this, ic);
         composer_->redraw(client);
-    } else if (!composer_->composing()) {
+    } else if (!composer_->composing() && *config_.dialect != before) {
         // A toast names the old dialect.
         hide(ic);
     }
