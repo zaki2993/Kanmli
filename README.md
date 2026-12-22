@@ -218,6 +218,56 @@ spelling only: it is not found behind a prefix typed in the same word (`w`, `b`,
   learned from are listed in `vendor/type3arabi-1.1.5/NOTICE.md` and `DATASETS.md`. The licence files
   ship inside the app (`Contents/Resources/Licenses`) and in every release zip.
 
+## Linux (Fcitx5)
+
+An input method for [Fcitx5](https://fcitx-im.org) (tested on Arch/Omarchy with Hyprland on Wayland). It
+uses the same Rust core and model as the Mac app. The code is in `linux/`.
+
+**Install.** Needs `fcitx5`, `cmake`, a C++ compiler, `curl` and Rust.
+
+```sh
+linux/scripts/install.sh --enable      # build, install with sudo, add Kanmli to Fcitx5, restart it
+# or, as an Arch package:
+cd linux/pkg && makepkg -si
+```
+
+The script puts the addon in `/usr/lib/fcitx5`, the model in `/usr/share/kanmli`, and `kanmli-ctl` in
+`/usr/bin`. With the package, add **Kanmli** yourself in `fcitx5-configtool`. Switch input methods with
+the key you set in Fcitx5 (often Ctrl+Space).
+
+**Typing.** The keys are the ones in [Typing](#typing), with these changes: **Alt+1 … Alt+5** pick word
+1 … 5 of the page (not Option), **Ctrl+Shift+D** switches between the last two dialects, and Backspace
+twice brings a word back **only in apps that give Fcitx5 the text around the cursor** (most GTK and Qt
+apps; some terminals and Electron apps do not). Where they do not, the rest works without it.
+AZERTY: the number row types `2 3 5 6 7 8 9` without Shift, like the Mac app.
+
+**Settings.** `fcitx5-configtool` → Input Method → Kanmli → configure: **Dialect**, **Learn the words
+you choose**, **AZERTY digits**, **Debug** (writes the kind of each key, never the letters, to
+`~/.local/share/kanmli/kanmli.log`). Your learned words are in `~/.local/share/kanmli`.
+
+**`kanmli-ctl`** looks after that data:
+
+```sh
+kanmli-ctl recent 20          # the last 20 learned words
+kanmli-ctl score 30           # how often the first choice was right, last 30 days
+kanmli-ctl export words.json  # save your learned words (import FILE brings them back)
+kanmli-ctl forget salam       # forget one learned word: forget LATIN [WORD]
+kanmli-ctl forget-all
+```
+
+The commands that change data refuse to run while Fcitx5 runs; stop it first, or use `--force`.
+
+**Remove.**
+
+```sh
+linux/scripts/uninstall.sh --profile   # files and the Fcitx5 entry; --purge also deletes your data
+sudo pacman -Rns kanmli-fcitx5-git     # if you installed the package
+```
+
+**Known limits on Linux.** After Esc, reopening a Latin word and pressing Enter can insert an Arabic
+word when learning is on (a bug in the shared core, not yet fixed). There is no Mac menu: settings
+live in Fcitx5. Hand edits made inside a word that Kanmli brought back are not learned.
+
 ## Windows
 
 Planned: a Windows build of Kanmli from the engine's Windows keyboard.

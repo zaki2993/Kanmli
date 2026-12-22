@@ -1,0 +1,45 @@
+# Maintainer: zaki2993
+# Build and install Kanmli for Fcitx5:   cd linux/pkg && makepkg -si
+pkgname=kanmli-fcitx5-git
+pkgver=0.4.1
+pkgrel=1
+pkgdesc='Arabizi to Arabic input method (Darija first) for Fcitx5'
+arch=('x86_64' 'aarch64')
+url='https://github.com/zaki2993/Kanmli'
+# The code is Apache-2.0. The language model is CC BY-NC-SA 4.0: do not sell this package.
+license=('Apache-2.0' 'LicenseRef-CC-BY-NC-SA-4.0')
+depends=('fcitx5')
+# "cargo" comes from rust or from rustup. With rustup, core/rust-toolchain.toml picks the version.
+makedepends=('git' 'cmake' 'cargo' 'curl')
+provides=('kanmli-fcitx5')
+conflicts=('kanmli-fcitx5')
+options=('!lto' '!debug')
+source=("kanmli::git+https://github.com/zaki2993/Kanmli.git"
+        "type3arabi.dat::https://github.com/marouane53/Kanmli/releases/download/model-2026120301/type3arabi.dat")
+sha256sums=('SKIP'
+            'ee62d19aba4c64818ff0bbabcc7d2db9a3abcd8bb629da4fba5982de8a47a9bb')
+
+pkgver() {
+  cd kanmli
+  git describe --long --tags | sed 's/^v//; s/\([^-]*-g\)/r\1/; s/-/./g'
+}
+
+prepare() {
+  # The model is not in the repository. makepkg already checked its SHA-256.
+  mkdir -p kanmli/models
+  ln -sf "$srcdir/type3arabi.dat" kanmli/models/type3arabi.dat
+}
+
+build() {
+  cmake -S kanmli/linux -B build \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX=/usr \
+    -DKANMLI_TESTS=OFF
+  cmake --build build
+}
+
+package() {
+  DESTDIR="$pkgdir" cmake --install build
+  install -Dm644 kanmli/LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 kanmli/NOTICE "$pkgdir/usr/share/licenses/$pkgname/NOTICE"
+}
